@@ -711,7 +711,7 @@ class Assets:
             self.tinnitus = to_sound(a * fade[:, None])
 
     def _load_walk(self):
-        snd = load_sound("walk.mp3")
+        snd = load_sound("clown_walk.wav")
         self.walk = None
         self.walk_fast = None
         if snd is None:

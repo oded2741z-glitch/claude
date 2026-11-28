@@ -2245,11 +2245,10 @@ def stage_clown_game():
                 seek(TURN["backStart"])
             if holding:
                 progress = min(1, progress + dt / RLGL_WALK)
-                if A.walk is None:
-                    step_t -= dt
-                    if step_t <= 0 and A.runstep_clown:
-                        play(random.choice(A.runstep_clown))
-                        step_t = 0.5
+                step_t -= dt
+                if step_t <= 0 and A.runstep_clown:
+                    play(random.choice(A.runstep_clown))
+                    step_t = 0.5
             timer -= dt
             if progress >= 1:
                 PLAYER_WALK.set(False, None)
@@ -2315,7 +2314,6 @@ def stage_clown_game():
             yield 5000
             S.blackout = False
             return False
-        PLAYER_WALK.set(holding and phase in ("back", "turning") and A.walk is not None, A.walk, 0.7)
         rg["scale"] = 0.42 + 0.78 * progress
         rg["progress"] = progress
         rg["info"] = "HOLD SPACE OR PRESS THE SCREEN TO WALK" if phase == "back" else ("" if phase == "turningBack" else "DO NOT MOVE")

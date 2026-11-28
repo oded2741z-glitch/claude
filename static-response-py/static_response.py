@@ -710,7 +710,22 @@ class Assets:
             fade[n - fo:] = np.linspace(1, 0, fo)
             self.tinnitus = to_sound(a * fade[:, None])
 
+    def _load_walk(self):
+        snd = load_sound("walk.mp3")
+        self.walk = None
+        self.walk_fast = None
+        if snd is None:
+            return
+        a = sound_array(snd)
+        a = a / max(1e-4, float(np.abs(a).max())) * 0.8
+        nx = int(0.4 * SR)
+        k = np.linspace(0, 1, nx)[:, None]
+        a = np.concatenate([a[:nx] * k + a[-nx:] * (1 - k), a[nx:-nx]])
+        self.walk = to_sound(a)
+        self.walk_fast = to_sound(resample(a, WALK_RATE))
+
     def _load_runsteps(self):
+        self._load_walk()
         rs = load_sound("runstep.mp3")
         self.runstep_walk = []
         self.runstep_clown = []
@@ -2095,17 +2110,38 @@ def stage_story():
     return True
 
 
+class WalkLoop:
+    def __init__(self):
+        self.v = None
+
+    def set(self, on, sound, gain=1.0):
+        if on and sound is not None:
+            if self.v is None or not self.v.alive() or self.v.stop_at is not None:
+                self.v = Voice(sound, 0.0, loops=-1)
+            self.v.gain.toward(gain, 0.06)
+        elif self.v is not None and self.v.stop_at is None:
+            self.v.fade_out(0.08, 0.4)
+            self.v = None
+
+
+PLAYER_WALK = WalkLoop()
+CLOWN_WALK = WalkLoop()
+
+
 def show_walker(rate, step_ms=340):
     S.walker = True
     pl = S.walker_player
     pl.rate = rate
     pl.seek(0)
     pl.play()
-    if A.runstep_walk and not S.run_steps:
+    if A.walk_fast is not None:
+        CLOWN_WALK.set(True, A.walk_fast, 1.0)
+    elif A.runstep_walk and not S.run_steps:
         S.run_steps = dict(interval=step_ms / rate, next=now_ms(), voices=[])
 
 
 def stop_run_steps():
+    CLOWN_WALK.set(False, None)
     rs = S.run_steps
     if not rs:
         return
@@ -2209,12 +2245,14 @@ def stage_clown_game():
                 seek(TURN["backStart"])
             if holding:
                 progress = min(1, progress + dt / RLGL_WALK)
-                step_t -= dt
-                if step_t <= 0 and A.runstep_clown:
-                    play(random.choice(A.runstep_clown))
-                    step_t = 0.5
+                if A.walk is None:
+                    step_t -= dt
+                    if step_t <= 0 and A.runstep_clown:
+                        play(random.choice(A.runstep_clown))
+                        step_t = 0.5
             timer -= dt
             if progress >= 1:
+                PLAYER_WALK.set(False, None)
                 if chant:
                     chant.fade_out(0.08, 0.3)
                 S.rlgl = None
@@ -2260,6 +2298,7 @@ def stage_clown_game():
                     seek(TURN["backStart"])
                     chant, timer = start_chant(progress)
         if caught:
+            PLAYER_WALK.set(False, None)
             v.pause()
             S.rlgl = None
             sc = rg["scale"]
@@ -2276,6 +2315,7 @@ def stage_clown_game():
             yield 5000
             S.blackout = False
             return False
+        PLAYER_WALK.set(holding and phase in ("back", "turning") and A.walk is not None, A.walk, 0.7)
         rg["scale"] = 0.42 + 0.78 * progress
         rg["progress"] = progress
         rg["info"] = "HOLD SPACE OR PRESS THE SCREEN TO WALK" if phase == "back" else ("" if phase == "turningBack" else "DO NOT MOVE")
@@ -2734,6 +2774,7 @@ def return_to_menu():
     RUN.gen = None
     RUN.cond = None
     KEYS.clear()
+    PLAYER_WALK.set(False, None)
     if S.glass:
         if S.glass.get("music"):
             S.glass["music"].stop()

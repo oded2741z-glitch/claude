@@ -266,18 +266,37 @@ PLAYERS = []
 _screen_cache = {}
 
 
-def draw_screen_video(surf, player, rect, inner=None, opacity=1.0):
+_side_cache = {}
+
+
+def side_fade_surface(w, h):
+    s = _side_cache.get((w, h))
+    if s is None:
+        x = (np.arange(w) + 0.5) / w
+        f = np.clip(np.minimum(x, 1 - x) / 0.3, 0, 1) ** 1.5
+        row = (f * 255).astype(np.uint8)
+        arr = np.repeat(np.repeat(row[None, :, None], h, 0), 3, 2)
+        s = rgb_surface(arr)
+        if len(_side_cache) > 16:
+            _side_cache.clear()
+        _side_cache[(w, h)] = s
+    return s
+
+
+def draw_screen_video(surf, player, rect, inner=None, opacity=1.0, side=False):
     if not player.clip.ready:
         return
     x, y, w, h = [int(v) for v in rect]
     if w < 2 or h < 2:
         return
-    key = (id(player), player.clip.index(player.t), w, h, inner, opacity)
+    key = (id(player), player.clip.index(player.t), w, h, inner, opacity, side)
     img = _screen_cache.get(key)
     if img is None:
         img = pygame.transform.smoothscale(player.frame(), (w, h))
         if inner is not None or opacity != 1.0:
             img.blit(mult_mask_surface(w, h, inner if inner is not None else 2.0, opacity), (0, 0), special_flags=pygame.BLEND_RGB_MULT)
+        if side:
+            img.blit(side_fade_surface(w, h), (0, 0), special_flags=pygame.BLEND_RGB_MULT)
         if len(_screen_cache) > 24:
             _screen_cache.clear()
         _screen_cache[key] = img
@@ -568,6 +587,13 @@ def camera_flash():
     play_synth(out, True)
 
 
+def buzz_soft():
+    n = int(0.18 * SR)
+    t = np.arange(n) / SR
+    sq = np.sign(np.sin(2 * np.pi * 80 * t))
+    play_synth(sq * env_curve(n, 0, 0.08, 0.005, 0.08, 0.06))
+
+
 def tv_click():
     n = int(0.12 * SR)
     lp = fft_filter(np.random.uniform(-1, 1, n), "lowpass", 3000)
@@ -649,7 +675,7 @@ class Assets:
             self._load_runsteps()
             self.faces = []
             self.music_box = make_music_box()
-            self.room_empty = read_optional("room_empty.jpg")
+            self.room_empty = None
             self.tv_set = read_optional("tv_set.jpg")
             self.intro = Clip("intro.mp4", 1.1)
             self.scare = Clip("scare.mp4")
@@ -657,7 +683,8 @@ class Assets:
             self.turn = Clip("turn.mp4")
             self.tv_shows = []
             empty = Clip("tv_empty.mp4")
-            self.glass = {"tv_empty": empty, "room_left": empty}
+            self.glass = {"tv_empty": empty}
+            self._load_room()
             self.clips = [self.intro, self.scare, self.walker, self.turn, empty]
             return
         self.eye = css_filter(read_rgb("eye.jpg"), ("gray", 1), ("contrast", 1.2), ("bright", 0.9))
@@ -670,8 +697,9 @@ class Assets:
                      "p3": (css_filter(f19, ("gray", 1), ("bright", 0.9), ("contrast", 1.3)), 1.0, 1.18)}
         self.narr = [load_sound("story1.wav"), load_sound("story2.wav")]
         self.music_box = make_music_box()
-        self.room_empty = read_optional("room_empty.jpg")
+        self.room_empty = None
         self.tv_set = read_optional("tv_set.jpg")
+        self._load_room()
         self._load_runsteps()
         self.faces = []
         for i in (6, 7, 8, 9, 10):
@@ -684,7 +712,7 @@ class Assets:
         self.walker = Clip("walker.mp4", 1.15)
         self.turn = Clip("turn.mp4")
         self.tv_shows = sorted(os.path.splitext(f)[0] for f in os.listdir(IMG_DIR) if f.startswith("tv_show") and f.endswith(".mp4"))
-        names = ["room_left", "room_right", "room_closet", "tv_empty"] + self.tv_shows
+        names = ["tv_empty"] + self.tv_shows
         if os.path.exists(os.path.join(IMG_DIR, "tv_wrong.mp4")):
             names.append("tv_wrong")
         self.glass = {k: Clip(f"{k}.mp4") for k in names}
@@ -697,6 +725,30 @@ class Assets:
             arr = sound_array(snd) * 0.9
             for r in CHANT_RATES:
                 self.chant.append((r, to_sound(resample(arr, r))))
+
+    def _load_room(self):
+        self.room = read_optional("room_back.jpg")
+        self.changes = {}
+        if self.room is None:
+            return
+        H, W = self.room.shape[:2]
+        gb = cv2.GaussianBlur(cv2.cvtColor(self.room, cv2.COLOR_RGB2GRAY), (0, 0), 3).astype(np.float32)
+        for name in CHANGES:
+            rgb = read_optional(os.path.join("changes", name + ".jpg"))
+            if rgb is None:
+                continue
+            if rgb.shape[:2] != (H, W):
+                rgb = cv2.resize(rgb, (W, H), interpolation=cv2.INTER_AREA)
+            g = cv2.GaussianBlur(cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY), (0, 0), 3).astype(np.float32)
+            d = np.abs(g - gb)
+            m = (d > max(18.0, float(np.median(d)) * 5)).astype(np.uint8)
+            m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))
+            n, _, st, _ = cv2.connectedComponentsWithStats(m)
+            if n < 2:
+                continue
+            i = 1 + int(np.argmax(st[1:, 4]))
+            x, y, w, h, _ = st[i]
+            self.changes[name] = (rgb, (x / W, y / H, (x + w) / W, (y + h) / H))
 
     def _load_tinnitus(self):
         snd = load_sound("tinnitus.wav")
@@ -1404,7 +1456,7 @@ class Renderer:
                 wt, wb, wcx = figure_box(S.walker_player.clip, 0.0)
                 h = fh / (wb - wt)
                 w = h * S.walker_player.clip.size[0] / S.walker_player.clip.size[1]
-                draw_screen_video(c, S.walker_player, (W / 2 - wcx * w, fbot - wb * h, w, h))
+                draw_screen_video(c, S.walker_player, (W / 2 - wcx * w, fbot - wb * h, w, h), side=True)
             else:
                 h = H
                 w = h * 460 / 720
@@ -1486,6 +1538,8 @@ class Renderer:
                 pass
             elif mode == "tv":
                 r = cv2.addWeighted(r, 1.1, r, 0, 127.5 * (1 - 1.1))
+            elif mode == "room":
+                r = cv2.addWeighted(r, 0.92, r, 0, 0)
             else:
                 r = np.ascontiguousarray(r[:, ::-1])
                 r = cv2.GaussianBlur(r, (0, 0), 1.2)
@@ -1544,10 +1598,12 @@ class Renderer:
 
     def draw_room_view(self, c, lit=False):
         gl = S.glass
-        pl = gl["room_player"]
-        src = A.room_empty if gl["clown"] == "away" and A.room_empty is not None else pl.clip
-        c.blit(self.glass_frame(src, pl.t, "lit" if lit else "glass"), (0, 0))
-        c.blit(self.glare(), (0, 0), special_flags=pygame.BLEND_RGB_ADD)
+        ch = gl.get("change")
+        src = A.changes[ch][0] if ch else A.room
+        if src is None:
+            c.fill((0, 0, 0))
+            return
+        c.blit(self.glass_frame(src, 0, "room"), (0, 0))
 
     _turn_snap = None
 
@@ -1607,20 +1663,11 @@ class Renderer:
             k = 1 - (gl["trans_until"] - t) / TURN_TIME
             self.draw_turn(c, clamp(k, 0, 1))
         else:
-            lit = t < gl["flash_until"]
-            self.draw_room_view(c, lit)
-            if lit:
-                k = (gl["flash_until"] - t) / 300
-                fx, fy = gl["flash_pos"]
-                rad = int(H * 0.55)
-                key = ("flash", rad)
-                spot = self._glass_cache.get(key)
-                if spot is None:
-                    m = ellipse_mask(2 * rad, 2 * rad, 0.0) ** 2 * 140
-                    spot = rgb_surface(np.repeat(m[..., None], 3, axis=2).astype(np.uint8)).convert()
-                    self._glass_cache[key] = spot
-                spot.set_alpha(int(255 * clamp(k, 0, 1)))
-                c.blit(spot, (int(fx - rad), int(fy - rad)), special_flags=pygame.BLEND_RGB_ADD)
+            self.draw_room_view(c)
+        if t < gl.get("flicker_until", 0) and (t // 70) % 2 == 0:
+            c.fill((0, 0, 0))
+        if t < gl.get("miss_until", 0):
+            c.fill((90, 0, 0), special_flags=pygame.BLEND_RGB_ADD)
         if t < gl["static_until"]:
             self.draw_noise(c, self.noise, 0.55)
         px = clamp(2.4 * vmin(), 14, 24)
@@ -1630,24 +1677,18 @@ class Renderer:
         label = "DEMO" if gl.get("demo") else f"NIGHT {gl['night']}"
         img, pad = text_image("display", px, label, DIM if gl.get("demo") else PHOSPHOR, 0.06, ("shadow", (6,)))
         c.blit(img, (int(pl_ - pad), int(pt - pad)))
-        hour = int(gl["t"] / gl["hour_len"])
+        hour = min(NIGHT_HOURS - 1, int(gl["t"] / gl["hour_len"]))
         img, pad = text_image("display", px, f"{12 if hour == 0 else hour}:00 AM", PHOSPHOR, 0.06, ("shadow", (6,)))
         c.blit(img, (int(W - pl_ - img.get_width() + pad), int(pt - pad)))
         if gl["tv"]:
-            hint = "CHARGING THE FLASH    SPACE  TURN OFF THE TV" if gl["charge"] < 1 else "SPACE  TURN OFF THE TV"
+            hint = "<  >  TURN AROUND"
+        elif gl.get("demo"):
+            hint = "<  >  TURN BACK"
         else:
-            hint = ("CLICK TO FLASH    SPACE  TV ON" if gl.get("demo") else "CLICK ON HIM TO FLASH    SPACE  TV ON") if gl["charge"] >= 1 else "THE FLASH CHARGES ONLY WHILE THE TV IS ON"
+            hint = "CLICK ON WHAT CHANGED    <  >  TURN BACK"
         img, pad = text_image("display", px, hint, DIM, 0.06, ("shadow", (6, 2)))
         fh = f.get_height()
         c.blit(img, (int((W - img.get_width()) / 2), int(H - pt - fh - pad)))
-        bw = int(W * 0.24)
-        bh = max(12, int(H * 0.028))
-        bx, by = int(pl_), int(H - pt - fh - bh - 14)
-        img, pad = text_image("display", px, "FLASH", BLOOD, 0.1, ("shadow", (6,)))
-        c.blit(img, (bx - pad, int(by - img.get_height() + pad - 2)))
-        pygame.draw.rect(c, BLOOD, (bx, by, bw, bh), 2)
-        charge = gl["charge"]
-        pygame.draw.rect(c, BLOOD, (bx + 4, by + 4, int((bw - 8) * charge), bh - 8))
 
     def draw_loading(self, c):
         W, H = self.W, self.H
@@ -2170,7 +2211,7 @@ def hide_walker():
 
 
 RLGL_WALK = 30.0
-WALK_RATE = 1.5
+WALK_RATE = 1.0
 WALK_STEP = 0.65
 WALK_TIME = 4.0
 WALK_BOB = 0.012
@@ -2334,35 +2375,22 @@ def stage_clown(intro=True):
             return True
 
 
-GLASS_SPOTS = {
-    "left": dict(clip="room_left", rect=(0.04, 0.18, 0.22, 0.72), pan=(1.0, 0.25)),
-    "right": dict(clip="room_right", rect=(0.74, 0.18, 0.98, 0.75), pan=(0.25, 1.0)),
-    "closet": dict(clip="room_closet", rect=(0.38, 0.2, 0.62, 0.8), pan=(0.7, 0.7)),
-}
-GLASS_HOLD = 0.3
 TURN_TIME = 800
-SIGHT_TIME = 2.0
 TV_SCREEN = (0.4135, 0.284, 0.5835, 0.514)
 NIGHTS = 5
 NIGHT_LEN = 660.0
-QUIET_START = 180.0
-MAX_VISITS = 3
+NIGHT_HOURS = 5
+CHANGES = ["W1", "D1", "C1", "B1", "S1", "S6", "S2", "S3", "S4", "S5"]
+CHANGES_BOLD = ["W1", "D1", "C1", "B1", "S1", "S6"]
+CHANGES_SUBTLE = ["S2", "S3", "S4", "S5"]
+FIRST_CHANGE = (35.0, 55.0)
+CHANGE_GAP = (30.0, 55.0)
+CHANGE_TIME = [45.0, 40.0, 34.0, 28.0, 22.0]
+MISS_PENALTY = 6.0
+CLICK_MARGIN = 0.03
 
 
-def night_spawn_times(night_len):
-    lo, hi = QUIET_START, night_len - 30.0
-    while True:
-        ts = sorted(rand(lo, hi) for _ in range(MAX_VISITS))
-        if all(b - a >= 45.0 for a, b in zip(ts, ts[1:])):
-            return ts
-
-
-def glass_spot_rect(spot):
-    x0, y0, x1, y1 = GLASS_SPOTS[spot]["rect"]
-    return (1 - x1) * R.W, y0 * R.H, (1 - x0) * R.W, y1 * R.H
-
-
-def glass_toggle_tv():
+def glass_turn():
     gl = S.glass
     if not gl or gl["mode"] != "night":
         return
@@ -2374,25 +2402,47 @@ def glass_toggle_tv():
         gl["trans_until"] = now_ms() + TURN_TIME
     tv_click()
     if gl["music"]:
-        gl["music"].gain.toward(0.16 if gl["tv"] else 0.0, 0.15)
+        gl["music"].gain.toward(0.16 if gl["tv"] else 0.05, 0.15)
 
 
-def glass_flash(pos):
+def change_rect(name):
+    x0, y0, x1, y1 = A.changes[name][1]
+    m = CLICK_MARGIN
+    return (x0 - m) * R.W, (y0 - m) * R.H, (x1 + m) * R.W, (y1 + m) * R.H
+
+
+def glass_click(pos):
     gl = S.glass
-    if not gl or gl["mode"] != "night" or gl["tv"] or gl["charge"] < 1 or now_ms() < gl.get("trans_until", 0):
+    if not gl or gl["mode"] != "night" or gl["tv"] or gl.get("demo") or now_ms() < gl.get("trans_until", 0):
         return
-    gl["charge"] = 0.0
-    gl["flash_until"] = now_ms() + 300
-    gl["flash_pos"] = pos
-    camera_flash()
-    if gl["clown"] == "peek":
-        x0, y0, x1, y1 = glass_spot_rect(gl["spot"])
-        mx, my = (x1 - x0) * 0.25, (y1 - y0) * 0.15
-        if x0 - mx <= pos[0] <= x1 + mx and y0 - my <= pos[1] <= y1 + my:
-            gl["clown"] = "retreat"
-            gl["room_player"].rate = 3.0
-            gl["room_player"].play()
-            gl["hits"] += 1
+    ch = gl.get("change")
+    if ch:
+        x0, y0, x1, y1 = change_rect(ch)
+        if x0 <= pos[0] <= x1 and y0 <= pos[1] <= y1:
+            gl["change"] = None
+            gl["fixed"] += 1
+            gl["flicker_until"] = now_ms() + 280
+            gl["next_change"] = gl["t"] + rand(*CHANGE_GAP)
+            tv_click()
+            return
+        gl["deadline"] -= MISS_PENALTY
+    else:
+        gl["penalty"] += MISS_PENALTY
+    gl["miss_until"] = now_ms() + 160
+    buzz_soft()
+
+
+def pick_change(gl, hour):
+    if hour <= 1:
+        pool = CHANGES_BOLD
+    elif hour == 2:
+        pool = CHANGES_BOLD + CHANGES_SUBTLE
+    else:
+        pool = CHANGES_SUBTLE + CHANGES_BOLD[:3]
+    avail = [c for c in pool if c in A.changes and c != gl.get("last_change")]
+    if not avail:
+        avail = [c for c in A.changes if c != gl.get("last_change")] or list(A.changes)
+    return random.choice(avail) if avail else None
 
 
 def glass_set_tv_clip(gl, name):
@@ -2418,17 +2468,11 @@ def glass_set_tv_clip(gl, name):
 def glass_night(n, demo=False):
     gl = S.glass
     night_len = DEMO_ROOM_LEN if demo else NIGHT_LEN
-    gl.update(night=n, t=0.0, hour_len=night_len / 6, tv=True, charge=1.0, flash_until=0, static_until=0,
-              clown="away", spot=None, threat=0.0, seen=None, cooldown=0.0, fake=rand(8, 14), mode="night")
-    gl["spawns"] = [] if demo else night_spawn_times(night_len)
-    gl["demo"] = demo
-    threat_time = 7.4 - 0.9 * n
+    gl.update(night=n, t=0.0, hour_len=night_len / NIGHT_HOURS, tv=True, static_until=0, trans_until=0,
+              flicker_until=0, miss_until=0, change=None, deadline=0.0, penalty=0.0, fixed=0, last_change=None,
+              next_change=rand(*FIRST_CHANGE), mode="night", demo=demo)
     gl["tv_name"] = None
-    glass_set_tv_clip(gl, "tv_empty" if demo else "tv_show")
-    rp = gl["room_player"]
-    rp.clip = A.glass["room_left"]
-    rp.seek(rp.clip.duration)
-    rp.pause()
+    glass_set_tv_clip(gl, "tv_empty" if demo or not A.tv_shows else "tv_show")
     gl["music"] = Voice(A.music_box, 0.0, loops=-1)
     gl["music"].gain.toward(0.16, 0.3)
     last = now_ms()
@@ -2438,89 +2482,51 @@ def glass_night(n, demo=False):
         dt = min(0.05, (now - last) / 1000)
         last = now
         gl["t"] += dt
-        if gl["tv"]:
-            gl["charge"] = min(1.0, gl["charge"] + dt / 8.0)
-        if gl["clown"] == "away":
-            if gl["spawns"] and gl["t"] >= gl["spawns"][0]:
-                gl["spawns"].pop(0)
-                choices = [k for k in GLASS_SPOTS if k != gl["spot"]]
-                gl["spot"] = random.choice(choices)
-                sp = GLASS_SPOTS[gl["spot"]]
-                rp.clip = A.glass[sp["clip"]]
-                rp.rate = 1.0
-                rp.seek(0)
-                rp.play()
-                gl["clown"] = "peek"
-                gl["threat"] = 0.0
-                gl["seen"] = None
-                if A.runstep_walk:
-                    v = play(random.choice(A.runstep_walk), 0.35)
-                    if v:
-                        v.pan = sp["pan"]
-                        v.apply()
-        elif gl["clown"] == "peek":
-            if rp.t >= GLASS_HOLD * rp.clip.duration:
-                rp.pause()
-            if not gl["tv"] and gl["seen"] is None and now_ms() >= gl.get("trans_until", 0):
-                gl["seen"] = gl["t"]
-            if gl["seen"] is not None:
-                if gl["t"] - gl["seen"] >= SIGHT_TIME:
-                    break
-            else:
-                gl["threat"] += dt / threat_time * 0.35
-                if gl["threat"] >= 1:
-                    break
-        elif gl["clown"] == "retreat":
-            if rp.ended:
-                gl["clown"] = "away"
-        if n >= 3 and not demo:
-            gl["fake"] -= dt
-            if gl["fake"] <= 0:
-                gl["fake"] = rand(7, 13)
-                if A.runstep_walk:
-                    v = play(random.choice(A.runstep_walk), 0.3)
-                    if v:
-                        v.pan = random.choice([sp["pan"] for sp in GLASS_SPOTS.values()])
-                        v.apply()
-        if demo:
-            pass
-        elif gl["clown"] == "peek" and gl["threat"] >= 0.8:
-            glass_set_tv_clip(gl, "tv_empty")
-        elif gl["clown"] == "peek" and gl["threat"] >= 0.5 and "tv_wrong" in A.glass:
-            glass_set_tv_clip(gl, "tv_wrong")
-        else:
+        hour = min(NIGHT_HOURS - 1, int(gl["t"] / gl["hour_len"]))
+        if not demo and A.changes:
+            if gl["change"] is None and gl["t"] >= gl["next_change"] and gl["t"] < night_len - 20:
+                ch = pick_change(gl, hour)
+                if ch:
+                    gl["change"] = ch
+                    gl["last_change"] = ch
+                    gl["deadline"] = gl["t"] + CHANGE_TIME[hour] * (1 - 0.05 * (n - 1)) - gl["penalty"]
+                    gl["penalty"] = 0.0
+                    gl["flicker_until"] = now + 450
+                    tv_click()
+            elif gl["change"] is not None and gl["t"] >= gl["deadline"]:
+                break
+        if not demo and A.tv_shows:
             glass_set_tv_clip(gl, "tv_show")
         if gl["t"] >= night_len:
+            gl["change"] = None
             gl["music"].fade_out(0.2, 1.0)
             gl["mode"] = "intro"
             return True
     gl["music"].fade_out(0.05, 0.3)
     gl["mode"] = "dead"
-    S.game.fail_msg = "He was standing right behind you."
     return False
 
 
 def glass_setup():
-    S.glass = dict(mode="intro", tv=True, room_player=Player(A.glass["room_left"]), tv_player=Player(A.glass.get("tv_show", A.glass["tv_empty"]), loop=True),
-                   music=None, hits=0, night=1, t=0.0, hour_len=15.0,
-                   charge=1.0, flash_until=0, static_until=0, flash_pos=(0, 0), tv_name=None)
+    S.glass = dict(mode="intro", tv=True, tv_player=Player(A.glass.get("tv_show1", A.glass["tv_empty"]), loop=True),
+                   music=None, night=1, t=0.0, hour_len=NIGHT_LEN / NIGHT_HOURS, static_until=0, tv_name=None, change=None)
 
 
 def glass_teardown():
     gl = S.glass
-    for p in (gl["room_player"], gl["tv_player"]):
-        p.pause()
-        if p in PLAYERS:
-            PLAYERS.remove(p)
+    p = gl["tv_player"]
+    p.pause()
+    if p in PLAYERS:
+        PLAYERS.remove(p)
     S.glass = None
 
 
 def play_night(n, show_help):
     glass_setup()
     if show_help:
-        show_panel([Text("THE DARK GLASS", "h2"),
-                    Text("He is somewhere behind you. Do not turn around. Turn the TV off and watch the room in the dark glass. "
-                         "When you see him, click on him to use the flash. The flash charges only while the TV is on. Survive until 6 AM.", color=DIM)])
+        show_panel([Text("DON'T LEAVE YOUR ROOM", "h2"),
+                    Text("Mom said: do not leave your room until morning. Use the arrow keys to turn around and look at the room behind you. "
+                         "Something in the room will change. Click on what changed to put it back, before it is too late. Survive until 5 AM.", color=DIM)])
         yield 7000
         hide_panel()
     while True:
@@ -2535,7 +2541,7 @@ def play_night(n, show_help):
         yield 250
         yield from jumpscare()
         AU.start_drone()
-    show_panel([Text("6:00 AM", "h2"), Text(f"NIGHT {n} SURVIVED", color=DIM)])
+    show_panel([Text("5:00 AM", "h2"), Text(f"NIGHT {n} SURVIVED", color=DIM)])
     yield 2400
     hide_panel()
     glass_teardown()
@@ -2678,9 +2684,9 @@ DEMO_ROOM_LEN = 60.0
 def demo_room(show_help):
     glass_setup()
     if show_help:
-        show_panel([Text("THE DARK GLASS", "h2"),
-                    Text("Do not turn around. Press SPACE to turn the TV off and watch the room in the dark glass. "
-                         "Click to use the flash. The flash charges only while the TV is on.", color=DIM)])
+        show_panel([Text("DON'T LEAVE YOUR ROOM", "h2"),
+                    Text("Use the arrow keys to turn around and look at the room behind you. "
+                         "In the full game, things in the room change during the night, and you must click on them to put them back.", color=DIM)])
         yield 7000
         hide_panel()
     yield from glass_night(1, demo=True)
@@ -2856,7 +2862,7 @@ def handle_event(ev):
 
 def on_pointer_down(ev):
     if S.glass and ev.button == 1:
-        glass_flash(R.to_crt(ev.pos))
+        glass_click(R.to_crt(ev.pos))
     if S.rlgl:
         S.holding = True
 
@@ -2866,8 +2872,8 @@ def on_pointer_up(ev):
 
 
 def on_key_down(ev):
-    if ev.key == pygame.K_SPACE and S.glass:
-        glass_toggle_tv()
+    if ev.key in (pygame.K_LEFT, pygame.K_RIGHT) and S.glass:
+        glass_turn()
     if ev.key == pygame.K_SPACE and S.rlgl:
         S.holding = True
 

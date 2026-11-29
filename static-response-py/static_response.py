@@ -712,6 +712,11 @@ class Assets:
         self.walker = Clip("walker.mp4", 1.15)
         self.turn = Clip("turn.mp4")
         self.tv_shows = sorted(os.path.splitext(f)[0] for f in os.listdir(IMG_DIR) if f.startswith("tv_show") and f.endswith(".mp4"))
+        self.tv_audio = {}
+        for k in self.tv_shows:
+            snd = load_sound(k + ".wav")
+            if snd is not None:
+                self.tv_audio[k] = snd
         names = ["tv_empty"] + self.tv_shows
         if os.path.exists(os.path.join(IMG_DIR, "tv_wrong.mp4")):
             names.append("tv_wrong")
@@ -2388,6 +2393,8 @@ CHANGE_GAP = (30.0, 55.0)
 CHANGE_TIME = [45.0, 40.0, 34.0, 28.0, 22.0]
 MISS_PENALTY = 6.0
 CLICK_MARGIN = 0.03
+TV_VOICE_GAIN = 1.0
+TV_VOICE_GAIN_BACK = 0.3
 
 
 def glass_turn():
@@ -2401,8 +2408,7 @@ def glass_turn():
     else:
         gl["trans_until"] = now_ms() + TURN_TIME
     tv_click()
-    if gl["music"]:
-        gl["music"].gain.toward(0.16 if gl["tv"] else 0.05, 0.15)
+    glass_mix(gl)
 
 
 def change_rect(name):
@@ -2463,6 +2469,22 @@ def glass_set_tv_clip(gl, name):
     pl.play()
     if gl["tv"]:
         gl["static_until"] = now_ms() + 120
+    if gl.get("tv_voice"):
+        gl["tv_voice"].fade_out(0.05, 0.2)
+        gl["tv_voice"] = None
+    snd = getattr(A, "tv_audio", {}).get(name)
+    if snd is not None:
+        gl["tv_voice"] = Voice(snd, TV_VOICE_GAIN if gl["tv"] else TV_VOICE_GAIN_BACK)
+    glass_mix(gl)
+
+
+def glass_mix(gl):
+    voice = gl.get("tv_voice")
+    talking = voice is not None and voice.alive()
+    if gl.get("music"):
+        gl["music"].gain.toward(0.0 if talking else (0.16 if gl["tv"] else 0.05), 0.15)
+    if talking:
+        voice.gain.toward(TV_VOICE_GAIN if gl["tv"] else TV_VOICE_GAIN_BACK, 0.15)
 
 
 def glass_night(n, demo=False):
@@ -2474,7 +2496,7 @@ def glass_night(n, demo=False):
     gl["tv_name"] = None
     glass_set_tv_clip(gl, "tv_empty" if demo or not A.tv_shows else "tv_show")
     gl["music"] = Voice(A.music_box, 0.0, loops=-1)
-    gl["music"].gain.toward(0.16, 0.3)
+    glass_mix(gl)
     last = now_ms()
     while True:
         yield next_frame()
@@ -2497,12 +2519,21 @@ def glass_night(n, demo=False):
                 break
         if not demo and A.tv_shows:
             glass_set_tv_clip(gl, "tv_show")
+        if gl.get("tv_voice") and not gl["tv_voice"].alive():
+            gl["tv_voice"] = None
+            glass_mix(gl)
         if gl["t"] >= night_len:
             gl["change"] = None
+            if gl.get("tv_voice"):
+                gl["tv_voice"].fade_out(0.2, 1.0)
+                gl["tv_voice"] = None
             gl["music"].fade_out(0.2, 1.0)
             gl["mode"] = "intro"
             return True
     gl["music"].fade_out(0.05, 0.3)
+    if gl.get("tv_voice"):
+        gl["tv_voice"].fade_out(0.05, 0.3)
+        gl["tv_voice"] = None
     gl["mode"] = "dead"
     return False
 

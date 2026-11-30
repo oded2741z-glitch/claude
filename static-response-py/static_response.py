@@ -2490,7 +2490,7 @@ def glass_mix(gl):
     voice = gl.get("tv_voice")
     talking = voice is not None and voice.alive()
     if gl.get("music"):
-        gl["music"].gain.toward(0.0 if talking else (0.16 if gl["tv"] else 0.05), 0.15)
+        gl["music"].gain.toward(0.16 if gl["tv"] else 0.05, 0.15)
     if talking:
         voice.gain.toward(TV_VOICE_GAIN if gl["tv"] else TV_VOICE_GAIN_BACK, 0.15)
 

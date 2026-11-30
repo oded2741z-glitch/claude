@@ -697,7 +697,7 @@ class Assets:
         fam = read_optional("family.jpg")
         flash_src = fam if fam is not None else f19
         self.peek = {"flash": (css_filter(flash_src, ("gray", 1), ("bright", 0.95), ("contrast", 1.4)), 0.9, 1.05),
-                     "p3": (css_filter(f19, ("gray", 1), ("bright", 0.9), ("contrast", 1.3)), 1.0, 1.18)}
+                     "p3": (css_filter(read_rgb("story_end.jpg"), ("gray", 1), ("bright", 0.95), ("contrast", 1.2)), 1.0, 1.0)}
         self.narr = [load_sound("story1.wav"), load_sound("story2.wav")]
         self.music_box = make_music_box()
         self.room_empty = None
@@ -1673,12 +1673,12 @@ class Renderer:
         f = font("display", px)
         pt = clamp(0.03 * W, 10, 28)
         pl_ = clamp(0.04 * W, 14, 40)
-        label = "DEMO" if gl.get("demo") else f"NIGHT {gl['night']}"
-        img, pad = text_image("display", px, label, DIM if gl.get("demo") else PHOSPHOR, 0.06, ("shadow", (6,)))
-        c.blit(img, (int(pl_ - pad), int(pt - pad)))
         hour = min(NIGHT_HOURS - 1, int(gl["t"] / gl["hour_len"]))
         img, pad = text_image("display", px, f"{12 if hour == 0 else hour}:00 AM", PHOSPHOR, 0.06, ("shadow", (6,)))
-        c.blit(img, (int(W - pl_ - img.get_width() + pad), int(pt - pad)))
+        c.blit(img, (int(pl_ - pad), int(pt - pad)))
+        if gl.get("demo"):
+            img, pad = text_image("display", px, "DEMO", DIM, 0.06, ("shadow", (6,)))
+            c.blit(img, (int(W - pl_ - img.get_width() + pad), int(pt - pad)))
         if gl["tv"]:
             hint = "SPACE  TURN AROUND"
         elif gl.get("demo"):
@@ -2562,7 +2562,7 @@ def play_night(n, show_help):
         hide_panel()
     while True:
         S.glass["mode"] = "intro"
-        show_panel([Text(f"NIGHT {n}", "h2"), Text("12:00 AM", color=DIM)])
+        show_panel([Text("12:00 AM", "h2")])
         yield 2200
         hide_panel()
         ok = yield from glass_night(n)
@@ -2572,7 +2572,7 @@ def play_night(n, show_help):
         yield 250
         yield from jumpscare()
         AU.start_drone()
-    show_panel([Text("5:00 AM", "h2"), Text(f"NIGHT {n} SURVIVED", color=DIM)])
+    show_panel([Text("5:00 AM", "h2")])
     yield 2400
     hide_panel()
     glass_teardown()

@@ -691,12 +691,9 @@ class Assets:
             self.clips = [self.intro, self.scare, self.walker, self.turn, empty]
             return
         self.eye = css_filter(read_rgb("eye.jpg"), ("gray", 1), ("contrast", 1.2), ("bright", 0.9))
-        self.flash = [css_filter(read_rgb(f"f{i}.jpg"), ("contrast", 1.2), ("bright", 0.95)) for i in (18, 19, 20)]
+        self.flash = [css_filter(read_rgb("character.jpg"), ("contrast", 1.2), ("bright", 0.95))]
         self.hand = Clip("hand.mp4")
-        f19 = read_rgb("f19.jpg")
-        fam = read_optional("family.jpg")
-        flash_src = fam if fam is not None else f19
-        self.peek = {"flash": (css_filter(flash_src, ("gray", 1), ("bright", 0.95), ("contrast", 1.4)), 0.9, 1.05),
+        self.peek = {"flash": (css_filter(read_rgb("family.jpg"), ("gray", 1), ("bright", 0.95), ("contrast", 1.4)), 0.9, 1.05),
                      "p3": (css_filter(read_rgb("story_end.jpg"), ("gray", 1), ("bright", 0.95), ("contrast", 1.2)), 1.0, 1.0)}
         self.narr = [load_sound("story1.wav"), load_sound("story2.wav")]
         self.music_box = make_music_box()
@@ -705,11 +702,6 @@ class Assets:
         self._load_room()
         self._load_runsteps()
         self.faces = []
-        for i in (6, 7, 8, 9, 10):
-            try:
-                self.faces.append(rgb_surface(read_rgb(f"s{i}.jpg")))
-            except cv2.error:
-                pass
         self.intro = Clip("intro.mp4", 1.1)
         self.scare = Clip("scare.mp4")
         self.walker = Clip("walker.mp4", 1.15)

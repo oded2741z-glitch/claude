@@ -16,6 +16,7 @@ python -m PyInstaller --noconfirm --clean --windowed --name DarkGlassDemo ^
  --add-data "audio\scream.mp3;audio" ^
  --add-data "audio\bike.wav;audio" ^
  --add-data "audio\tinnitus.wav;audio" ^
+ --add-data "audio\knife.mp3;audio" ^
  --add-data "img\tv_empty.mp4;img" ^
  --add-data "img\tv_set.jpg;img" ^
  --add-data "img\room_back.jpg;img" ^

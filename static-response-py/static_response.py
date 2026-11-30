@@ -673,6 +673,7 @@ class Assets:
         self.scream = load_sound("scream.mp3", 1.8)
         self._load_chant()
         self._load_tinnitus()
+        self._load_knife()
         if DEMO:
             self._load_runsteps()
             self.faces = []
@@ -756,6 +757,9 @@ class Assets:
             i = 1 + int(np.argmax(st[1:, 4]))
             x, y, w, h, _ = st[i]
             self.changes[name] = (rgb, (x / W, y / H, (x + w) / W, (y + h) / H))
+
+    def _load_knife(self):
+        self.knife = load_sound("knife.mp3", 1.3)
 
     def _load_tinnitus(self):
         snd = load_sound("tinnitus.wav")
@@ -2223,9 +2227,10 @@ def hide_walker():
 
 
 RLGL_WALK = 30.0
-WALK_RATE = 1.0
+WALK_RATE = 1.5
 WALK_STEP = 0.65
-WALK_TIME = 4.0
+WALK_TIME = 4.0 / WALK_RATE
+STAB_VIDEO_T = 3.15
 WALK_BOB = 0.012
 WALK_END_FH = 0.95
 WALK_END_FBOT = 0.99
@@ -2360,7 +2365,10 @@ def stage_clown_game():
             S.walker_from = dict(fh0=(tb - tt) * vh, fbot0=vtop + tb * vh, t0=now_ms(), dur=WALK_TIME,
                                  step=WALK_STEP / WALK_RATE)
             show_walker(WALK_RATE, WALK_STEP * 1000)
-            yield WALK_TIME * 1000
+            stab_at = max(0.0, STAB_VIDEO_T / WALK_RATE - 0.1)
+            yield stab_at * 1000
+            play(A.knife)
+            yield max(0.0, WALK_TIME - stab_at) * 1000
             hide_walker()
             S.blackout = True
             play(A.tinnitus)
@@ -2400,7 +2408,7 @@ CHANGE_GAP = (30.0, 55.0)
 CHANGE_TIME = [45.0, 40.0, 34.0, 28.0, 22.0]
 MISS_PENALTY = 6.0
 CLICK_MARGIN = 0.03
-VANISH_MS = 500
+VANISH_MS = 200
 TV_VOICE_GAIN = 1.0
 TV_VOICE_GAIN_BACK = 0.3
 

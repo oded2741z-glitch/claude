@@ -692,7 +692,7 @@ class Assets:
             return
         self.eye = css_filter(read_rgb("eye.jpg"), ("gray", 1), ("contrast", 1.2), ("bright", 0.9))
         self.flash = [css_filter(read_rgb(f"f{i}.jpg"), ("contrast", 1.2), ("bright", 0.95)) for i in (18, 19, 20)]
-        self.xray = css_filter(read_rgb("xray.jpg"), ("contrast", 1.2))
+        self.hand = Clip("hand.mp4")
         f19 = read_rgb("f19.jpg")
         fam = read_optional("family.jpg")
         flash_src = fam if fam is not None else f19
@@ -724,7 +724,7 @@ class Assets:
         if os.path.exists(os.path.join(IMG_DIR, "tv_wrong.mp4")):
             names.append("tv_wrong")
         self.glass = {k: Clip(f"{k}.mp4") for k in names}
-        self.clips = [self.intro, self.scare, self.walker, self.turn] + list(self.glass.values())
+        self.clips = [self.intro, self.scare, self.walker, self.turn, self.hand] + list(self.glass.values())
 
     def _load_chant(self):
         snd = load_sound("one_two_three.wav")
@@ -1516,21 +1516,6 @@ class Renderer:
     _flash_surf = None
     _hand_cache = {}
 
-    def hand_surface(self, scale, opacity, bright):
-        h = int(self.H * 0.96 * scale)
-        w = int(h * 514 / 1000)
-        key = (w, h, round(opacity, 2), round(bright, 2))
-        s = self._hand_cache.get(key)
-        if s is None:
-            rgb = cv2.resize(A.xray, (max(1, w), max(1, h)), interpolation=cv2.INTER_AREA)
-            if bright != 1:
-                rgb = cv2.addWeighted(rgb, bright, rgb, 0, 0)
-            s = rgba_surface(rgb, ellipse_mask(w, h, 0.65) * opacity).convert_alpha()
-            if len(self._hand_cache) > 40:
-                self._hand_cache.clear()
-            self._hand_cache[key] = s
-        return s
-
     _glass_cache = {}
 
     def glass_frame(self, clip, t, mode):
@@ -1695,11 +1680,11 @@ class Renderer:
         img, pad = text_image("display", px, f"{12 if hour == 0 else hour}:00 AM", PHOSPHOR, 0.06, ("shadow", (6,)))
         c.blit(img, (int(W - pl_ - img.get_width() + pad), int(pt - pad)))
         if gl["tv"]:
-            hint = "<  >  TURN AROUND"
+            hint = "SPACE  TURN AROUND"
         elif gl.get("demo"):
-            hint = "<  >  TURN BACK"
+            hint = "SPACE  TURN BACK"
         else:
-            hint = "CLICK ON WHAT CHANGED    <  >  TURN BACK"
+            hint = "CLICK ON WHAT CHANGED    SPACE  TURN BACK"
         img, pad = text_image("display", px, hint, DIM, 0.06, ("shadow", (6, 2)))
         fh = f.get_height()
         c.blit(img, (int((W - img.get_width()) / 2), int(H - pt - fh - pad)))
@@ -1764,28 +1749,11 @@ class Renderer:
         c.blit(img, (int((self.W - w) / 2), int((self.H - h) / 2)))
 
     def draw_hand(self, c):
-        hd = S.hand
-        if not hd:
+        if not S.hand or not S.hand_player:
             return
-        t = (now_ms() - hd["t0"]) / 1000
-        if hd["mode"] == "slam" and t < 0.22:
-            k = t / 0.22
-            if k < 0.5:
-                op = cubic_bezier(0.2, 0.9, 0.3, 1.2, k / 0.5)
-            else:
-                op = 1 + (0.9 - 1) * cubic_bezier(0.2, 0.9, 0.3, 1.2, (k - 0.5) / 0.5)
-            e = cubic_bezier(0.2, 0.9, 0.3, 1.2, k)
-            scale = 1.45 + (1 - 1.45) * e
-            bright = 2 + (1 - 2) * e
-            img = self.hand_surface(round(scale, 2), clamp(op, 0, 1), round(bright, 1))
-            dx = 0
-        else:
-            img = self.hand_surface(1, 0.9, 1)
-            dx = 0
-            if hd["mode"] == "sway":
-                st = ((now_ms() - hd["sway0"]) / 1000 % 1.6) / 1.6
-                dx = keyframes([(0, 0.0), (0.25, -0.35), (0.75, 0.35), (1.0, 0.0)], st)[0] * img.get_width()
-        c.blit(img, (int((self.W - img.get_width()) / 2 + dx), int((self.H - img.get_height()) / 2)))
+        h = self.H * 0.96
+        w = h * 540 / 960
+        draw_screen_video(c, S.hand_player, ((self.W - w) / 2, (self.H - h) / 2, w, h), inner=0.65)
 
     def draw_scare(self):
         sc = S.scare
@@ -1906,6 +1874,7 @@ class State:
     flash_img = None
     flash_until = 0
     hand = None
+    hand_player = None
     shake_until = 0
     peek = None
     walker = False
@@ -1964,13 +1933,15 @@ def jumpscare():
 
 QUESTIONS = [
     "Are you alone right now?",
-    "Are the lights off?",
-    "Is there a door behind you?",
-    "Did you lock the front door tonight?",
-    "Have you ever felt someone watching you while you sleep?",
-    "Do you hear anything right now?",
-    "Would you open the door if someone knocked?",
-    "Are you sure you are alone?",
+    "Do you like birthday parties?",
+    "Is anyone else home tonight?",
+    "Did you have an imaginary friend when you were little?",
+    "Did your friend ever have a name?",
+    "Did your friend make you laugh?",
+    "Did anyone else ever see your friend?",
+    "Did your friend ever ask you to keep a secret?",
+    "Did you ever say goodbye to your friend?",
+    "Do you think your friend is still waiting for you?",
 ]
 
 
@@ -2019,12 +1990,12 @@ def stage_questions():
 
 
 ACTIONS = [
-    dict(text="Raise your right hand.", hold="Keep it raised.", secs=5),
-    dict(text="Close your eyes and count to five.", eyes=True),
-    dict(text="Bring an object from another room.", done="Press DONE when you are back."),
-    dict(text="Turn around and look behind you.", hold="Keep looking.", secs=4),
-    dict(text="Put your hand on the screen.", hold="Do not move it.", secs=11, hand=True),
-    dict(text="Stay completely still.", hold="Do not move.", secs=8),
+    dict(text="Wave hello to your friend.", hold="Keep waving.", secs=5),
+    dict(text="Close your eyes and count to ten. Your friend will hide.", eyes=True),
+    dict(text="Bring your favorite toy and show it to your friend.", done="Press DONE when you are back."),
+    dict(text="Your friend is standing behind you. Turn around and say hello.", hold="Keep looking.", secs=4),
+    dict(text="Put your hand on the screen. Your friend wants to hold it.", hold="Do not move it.", secs=11, hand=True),
+    dict(text="Be very quiet. Your friend is sleeping.", hold="Do not make a sound.", secs=8),
 ]
 
 
@@ -2049,8 +2020,18 @@ def wait_done(row):
         KEYS.remove(key)
 
 
+HAND_HIT = 0.5
+
+
+def hand_start():
+    if S.hand_player in PLAYERS:
+        PLAYERS.remove(S.hand_player)
+    S.hand_player = Player(A.hand)
+    S.hand_player.play()
+    S.hand = dict(t0=now_ms())
+
+
 def hand_slam():
-    S.hand = dict(mode="slam", t0=now_ms())
     slam_hit()
     R.shake_boost = 9
     S.shake_until = now_ms() + 350
@@ -2088,15 +2069,16 @@ def stage_actions():
             for n in range(a["secs"], 0, -1):
                 sub.text = f"{a['hold']} {n}"
                 if a.get("hand") and n == a["secs"] - 2:
+                    hand_start()
+                    yield int(HAND_HIT * 1000)
                     hand_slam()
-                if a.get("hand") and n == a["secs"] - 7 and S.hand:
-                    S.hand["mode"] = "sway"
-                    S.hand["sway0"] = now_ms()
+                    yield 1000 - int(HAND_HIT * 1000)
+                    continue
                 yield 1000
             S.hand = None
         hide_panel()
         yield 900
-    show_panel([Text("Thank you. You did everything we asked.", "h2")])
+    show_panel([Text("Your friend had so much fun. He wants to play another game.", "h2")])
     yield 2600
     return True
 
@@ -2574,7 +2556,7 @@ def play_night(n, show_help):
     if show_help:
         show_panel([Text("DON'T LEAVE YOUR ROOM", "h2"),
                     Text("Mom said: do not leave your room until morning. Watch the TV. When the clown on the TV disappears for a moment, "
-                         "something in the room behind you has changed. Use the arrow keys to turn around, click on what changed to put it back, "
+                         "something in the room behind you has changed. Press SPACE to turn around, click on what changed to put it back, "
                          "and turn back to the TV. Do not stay in the room. Survive until 5 AM.", color=DIM)])
         yield 7000
         hide_panel()
@@ -2734,7 +2716,7 @@ def demo_room(show_help):
     glass_setup()
     if show_help:
         show_panel([Text("DON'T LEAVE YOUR ROOM", "h2"),
-                    Text("Use the arrow keys to turn around and look at the room behind you. "
+                    Text("Press SPACE to turn around and look at the room behind you. "
                          "In the full game, things in the room change during the night, and you must click on them to put them back.", color=DIM)])
         yield 7000
         hide_panel()
@@ -2921,7 +2903,7 @@ def on_pointer_up(ev):
 
 
 def on_key_down(ev):
-    if ev.key in (pygame.K_LEFT, pygame.K_RIGHT) and S.glass:
+    if ev.key == pygame.K_SPACE and S.glass:
         glass_turn()
     if ev.key == pygame.K_SPACE and S.rlgl:
         S.holding = True

@@ -266,6 +266,7 @@ PLAYERS = []
 _screen_cache = {}
 
 
+BLACK_LEVEL = 18
 _side_cache = {}
 
 
@@ -293,6 +294,7 @@ def draw_screen_video(surf, player, rect, inner=None, opacity=1.0, side=False):
     img = _screen_cache.get(key)
     if img is None:
         img = pygame.transform.smoothscale(player.frame(), (w, h))
+        img.fill((BLACK_LEVEL,) * 3, special_flags=pygame.BLEND_RGB_SUB)
         if inner is not None or opacity != 1.0:
             img.blit(mult_mask_surface(w, h, inner if inner is not None else 2.0, opacity), (0, 0), special_flags=pygame.BLEND_RGB_MULT)
         if side:
@@ -1710,7 +1712,9 @@ class Renderer:
             h = int(H * 0.62)
             w = int(h * img.get_width() / img.get_height())
             cx = W * 0.05 + ld["x"] * W * 0.9
-            c.blit(pygame.transform.smoothscale(img, (w, h)), (int(cx - w / 2), int(H * 0.08)), special_flags=pygame.BLEND_RGB_ADD)
+            frame_img = pygame.transform.smoothscale(img, (w, h))
+            frame_img.fill((BLACK_LEVEL,) * 3, special_flags=pygame.BLEND_RGB_SUB)
+            c.blit(frame_img, (int(cx - w / 2), int(H * 0.08)), special_flags=pygame.BLEND_RGB_ADD)
         px = clamp(3 * vmin(), 16, 28)
         txt, pad = text_image("display", px, "LOADING", PHOSPHOR, 0.12, ("glow", PHOSPHOR, 0.3, 8))
         c.blit(txt, (int((W - txt.get_width()) / 2), int(H * 0.76 - pad)))

@@ -1595,11 +1595,14 @@ class Renderer:
     def draw_tv_view(self, c):
         W, H = self.W, self.H
         pl = S.glass["tv_player"]
+        clip, t = pl.clip, pl.t
+        if now_ms() < S.glass.get("vanish_until", 0) and "tv_empty" in A.glass:
+            clip, t = A.glass["tv_empty"], 1.0
         if A.tv_set is not None:
             c.blit(self.glass_frame(A.tv_set, 0, "set"), (0, 0))
-            c.blit(self.tv_screen(pl.clip, pl.t), (int(TV_SCREEN[0] * W), int(TV_SCREEN[1] * H)), special_flags=pygame.BLEND_RGB_ADD)
+            c.blit(self.tv_screen(clip, t), (int(TV_SCREEN[0] * W), int(TV_SCREEN[1] * H)), special_flags=pygame.BLEND_RGB_ADD)
         else:
-            c.blit(self.glass_frame(pl.clip, pl.t, "tv"), (0, 0))
+            c.blit(self.glass_frame(clip, t, "tv"), (0, 0))
 
     def draw_room_view(self, c, lit=False):
         gl = S.glass
@@ -2393,6 +2396,7 @@ CHANGE_GAP = (30.0, 55.0)
 CHANGE_TIME = [45.0, 40.0, 34.0, 28.0, 22.0]
 MISS_PENALTY = 6.0
 CLICK_MARGIN = 0.03
+VANISH_MS = 500
 TV_VOICE_GAIN = 1.0
 TV_VOICE_GAIN_BACK = 0.3
 
@@ -2491,7 +2495,7 @@ def glass_night(n, demo=False):
     gl = S.glass
     night_len = DEMO_ROOM_LEN if demo else NIGHT_LEN
     gl.update(night=n, t=0.0, hour_len=night_len / NIGHT_HOURS, tv=True, static_until=0, trans_until=0,
-              flicker_until=0, miss_until=0, change=None, deadline=0.0, penalty=0.0, fixed=0, last_change=None,
+              flicker_until=0, miss_until=0, vanish_until=0, change=None, deadline=0.0, penalty=0.0, fixed=0, last_change=None,
               next_change=rand(*FIRST_CHANGE), mode="night", demo=demo)
     gl["tv_name"] = None
     glass_set_tv_clip(gl, "tv_empty" if demo or not A.tv_shows else "tv_show")
@@ -2507,14 +2511,15 @@ def glass_night(n, demo=False):
         hour = min(NIGHT_HOURS - 1, int(gl["t"] / gl["hour_len"]))
         if not demo and A.changes:
             if gl["change"] is None and gl["t"] >= gl["next_change"] and gl["t"] < night_len - 20:
+                if not gl["tv"] or now < gl.get("trans_until", 0):
+                    break
                 ch = pick_change(gl, hour)
                 if ch:
                     gl["change"] = ch
                     gl["last_change"] = ch
                     gl["deadline"] = gl["t"] + CHANGE_TIME[hour] * (1 - 0.05 * (n - 1)) - gl["penalty"]
                     gl["penalty"] = 0.0
-                    gl["flicker_until"] = now + 450
-                    tv_click()
+                    gl["vanish_until"] = now + VANISH_MS
             elif gl["change"] is not None and gl["t"] >= gl["deadline"]:
                 break
         if not demo and A.tv_shows:
@@ -2556,8 +2561,9 @@ def play_night(n, show_help):
     glass_setup()
     if show_help:
         show_panel([Text("DON'T LEAVE YOUR ROOM", "h2"),
-                    Text("Mom said: do not leave your room until morning. Use the arrow keys to turn around and look at the room behind you. "
-                         "Something in the room will change. Click on what changed to put it back, before it is too late. Survive until 5 AM.", color=DIM)])
+                    Text("Mom said: do not leave your room until morning. Watch the TV. When the clown on the TV disappears for a moment, "
+                         "something in the room behind you has changed. Use the arrow keys to turn around, click on what changed to put it back, "
+                         "and turn back to the TV. Do not stay in the room. Survive until 5 AM.", color=DIM)])
         yield 7000
         hide_panel()
     while True:

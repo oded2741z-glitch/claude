@@ -239,8 +239,8 @@ class App:
         if not capture.isOpened():
             self.status = f"Cannot open {name}"
             return
-        model = self.get_model()
-        first = True
+        self.get_model()
+        model = YOLO(MODEL_FILE)
         while not self.stop_event.is_set():
             ok, frame = capture.read()
             if not ok:
@@ -248,8 +248,7 @@ class App:
             selected = self.selected
             result = model.track(frame, classes=CLASSES[selected], conf=CONFIDENCE,
                                  agnostic_nms=True, tracker=self.tracker_file,
-                                 persist=not first, verbose=False)[0]
-            first = False
+                                 persist=True, verbose=False)[0]
             detections = self.collect(result, frame.shape[1])
             info = self.draw(frame, detections)
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)

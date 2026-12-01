@@ -1,15 +1,19 @@
 import json
 import math
 import os
-import tempfile
 import threading
 import time
 import tkinter as tk
 from tkinter import filedialog
 import cv2
 import numpy as np
+import supervision as sv
+import torch
+import torch.nn.functional as F
 from PIL import Image, ImageTk
-from ultralytics import YOLO
+from torchvision.models.segmentation import (DeepLabV3_MobileNet_V3_Large_Weights,
+                                             deeplabv3_mobilenet_v3_large)
+from trackers import ByteTrackTracker
 
 BAR = "#121212"
 PANEL = "#1e1e1e"
@@ -20,12 +24,15 @@ ACCENT = "#ff6600"
 DANGER = "#ff0000"
 
 ACCENT_BGR = (0, 102, 255)
-MODEL_FILE = "yolo26n.pt"
 CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "camera_config.json")
-CLASSES = {"Car": [2], "Truck": [7], "Both": [2, 7]}
-NAMES = {2: "Car", 7: "Truck"}
-WIDTHS = {2: 1.8, 7: 2.5}
-CONFIDENCE = 0.35
+TARGET_CLASS = 7
+LABEL = "Car"
+VEHICLE_WIDTH = 1.8
+INPUT_SIZE = 520
+CONFIDENCE = 0.5
+MIN_AREA = 0.0005
+MEAN = (0.485, 0.456, 0.406)
+STD = (0.229, 0.224, 0.225)
 DEFAULT_FOV = 100
 LOST_DELAY = 1.0
 MAX_ANGLE = 30
@@ -47,19 +54,8 @@ INTRINSIC_FIELDS = [
     ("height", "Height (px)", True),
 ]
 
-TRACKER_CONFIG = """tracker_type: botsort
-track_high_thresh: 0.25
-track_low_thresh: 0.1
-new_track_thresh: 0.25
-track_buffer: 300
-match_thresh: 0.8
-fuse_score: True
-gmc_method: none
-proximity_thresh: 0.5
-appearance_thresh: 0.8
-with_reid: True
-model: auto
-"""
+TRACK_ACTIVATION = 0.6
+TRACK_BUFFER = 300
 
 
 class App:
@@ -72,11 +68,8 @@ class App:
         self.icon = tk.PhotoImage(width=16, height=16)
         self.root.iconphoto(True, self.icon)
 
-        self.tracker_file = os.path.join(tempfile.gettempdir(), "car_detector_botsort.yaml")
-        with open(self.tracker_file, "w") as file:
-            file.write(TRACKER_CONFIG)
-
         self.model = None
+        self.device = None
         self.model_lock = threading.Lock()
         self.frame_lock = threading.Lock()
         self.stop_event = threading.Event()
@@ -88,15 +81,12 @@ class App:
         self.target_id = None
         self.last_seen = None
         self.motion = None
-        self.locked = None
         self.gauges = (None, None)
         self.shown_gauges = None
-        self.selected = "Both"
         self.fov = DEFAULT_FOV
         self.camera = self.load_config()
         self.config_window = None
         self.status = "Loading model..."
-        self.mode = tk.StringVar(value=self.selected)
         self.fov_var = tk.StringVar(value=str(DEFAULT_FOV))
         self.fov_var.trace_add("write", self.change_fov)
 
@@ -118,18 +108,6 @@ class App:
         self.make_button(toolbar, "Camera", self.open_camera).pack(side=tk.LEFT, padx=2)
         self.make_button(toolbar, "Stop", self.stop).pack(side=tk.LEFT, padx=2)
 
-        tk.Label(toolbar, text="Detect:", bg=BAR, fg=MUTED,
-                 font=("Segoe UI", 10)).pack(side=tk.LEFT, padx=(20, 6))
-        for name in CLASSES:
-            tk.Radiobutton(toolbar, text=name, value=name, variable=self.mode,
-                           command=self.change_mode, indicatoron=0,
-                           bg=BUTTON, fg=TEXT, selectcolor=ACCENT,
-                           activebackground=BUTTON, activeforeground=ACCENT,
-                           relief=tk.FLAT, offrelief=tk.FLAT, bd=0,
-                           highlightthickness=1, highlightbackground=BAR,
-                           font=("Segoe UI", 10), padx=12, pady=4,
-                           cursor="hand2").pack(side=tk.LEFT, padx=2)
-
         tk.Button(toolbar, text="Quit", command=self.quit, bg=DANGER, fg=TEXT,
                   activebackground=DANGER, activeforeground=TEXT,
                   relief=tk.FLAT, bd=0, highlightthickness=1, highlightbackground=BAR,
@@ -147,7 +125,7 @@ class App:
                  font=("Segoe UI", 10)).pack(side=tk.LEFT, padx=(0, 6))
         self.make_button(left, "Nearest", self.select_nearest).pack(side=tk.LEFT, padx=2)
         self.make_button(left, "Release", self.release_target).pack(side=tk.LEFT, padx=2)
-        tk.Label(left, text="Click a vehicle to track it", bg=BAR, fg=MUTED,
+        tk.Label(left, text="Click a car to track it", bg=BAR, fg=MUTED,
                  font=("Segoe UI", 10)).pack(side=tk.LEFT, padx=(10, 0))
 
         center = tk.Frame(trackbar, bg=BAR)
@@ -349,11 +327,11 @@ class App:
     def get_model(self):
         with self.model_lock:
             if self.model is None:
-                self.model = YOLO(MODEL_FILE)
+                self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+                model = deeplabv3_mobilenet_v3_large(weights=DeepLabV3_MobileNet_V3_Large_Weights.DEFAULT)
+                model.aux_classifier = None
+                self.model = model.to(self.device).eval()
             return self.model
-
-    def change_mode(self):
-        self.selected = self.mode.get()
 
     def change_fov(self, *args):
         try:
@@ -411,9 +389,9 @@ class App:
         y = (event.y - offset_y) / scale
         with self.frame_lock:
             hits = [d for d in self.detections if d["id"] is not None
-                    and d["box"][0] <= x <= d["box"][2] and d["box"][1] <= y <= d["box"][3]]
+                    and cv2.pointPolygonTest(d["contour"], (x, y), False) >= 0]
         if hits:
-            hit = min(hits, key=lambda d: (d["box"][2] - d["box"][0]) * (d["box"][3] - d["box"][1]))
+            hit = min(hits, key=lambda d: d["area"])
             self.target_id = hit["id"]
 
     def normalize(self, points, frame_width, frame_height):
@@ -431,51 +409,86 @@ class App:
         focal = (frame_width / 2) / math.tan(math.radians(self.fov) / 2)
         return [(x - frame_width / 2) / focal for x, _ in points]
 
-    def estimate_distance(self, cls, box, frame_width, frame_height):
+    def estimate_distance(self, box, frame_width, frame_height):
         x1, y1, x2, y2 = box
         middle = (y1 + y2) / 2
         left, right = self.normalize([(x1, middle), (x2, middle)], frame_width, frame_height)
-        return WIDTHS.get(cls, 1.8) / max(right - left, 1e-6)
+        return VEHICLE_WIDTH / max(right - left, 1e-6)
 
     def run(self, source, name):
         capture = cv2.VideoCapture(source)
         if not capture.isOpened():
             self.status = f"Cannot open {name}"
             return
-        self.get_model()
-        model = YOLO(MODEL_FILE)
+        model = self.get_model()
         is_file = source != 0
+        fps = capture.get(cv2.CAP_PROP_FPS)
+        tracker = ByteTrackTracker(lost_track_buffer=TRACK_BUFFER,
+                                   frame_rate=fps if 1 <= fps <= 240 else 30,
+                                   track_activation_threshold=TRACK_ACTIVATION,
+                                   minimum_consecutive_frames=1)
         while not self.stop_event.is_set():
             ok, frame = capture.read()
             if not ok:
                 break
             stamp = capture.get(cv2.CAP_PROP_POS_MSEC) / 1000 if is_file else time.monotonic()
-            selected = self.selected
-            result = model.track(frame, classes=CLASSES[selected], conf=CONFIDENCE,
-                                 agnostic_nms=True, tracker=self.tracker_file,
-                                 persist=True, verbose=False)[0]
-            detections = self.collect(result, frame.shape[1], frame.shape[0])
+            probability = self.segment(model, frame)
+            detections = self.collect(probability, tracker, stamp, frame.shape[1], frame.shape[0])
             info = self.draw(frame, detections, stamp)
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             with self.frame_lock:
                 self.latest = rgb
                 self.detections = detections
-            self.status = f"{name}  |  Detect: {selected}  |  Found: {len(detections)}  |  {info}"
+            self.status = f"{name}  |  Found: {len(detections)}  |  {info}"
         capture.release()
         self.status = f"{name}  |  Stopped" if self.stop_event.is_set() else f"{name}  |  Finished"
 
-    def collect(self, result, frame_width, frame_height):
+    @torch.inference_mode()
+    def segment(self, model, frame):
+        height, width = frame.shape[:2]
+        scale = INPUT_SIZE / min(height, width)
+        size = (max(int(round(width * scale)), 1), max(int(round(height * scale)), 1))
+        rgb = cv2.cvtColor(cv2.resize(frame, size, interpolation=cv2.INTER_LINEAR), cv2.COLOR_BGR2RGB)
+        tensor = torch.from_numpy(rgb).to(self.device).permute(2, 0, 1).float().div(255)
+        mean = torch.tensor(MEAN, device=self.device).view(3, 1, 1)
+        std = torch.tensor(STD, device=self.device).view(3, 1, 1)
+        tensor = ((tensor - mean) / std).unsqueeze(0)
+        logits = model(tensor)["out"]
+        probability = torch.softmax(logits, dim=1)[:, TARGET_CLASS:TARGET_CLASS + 1]
+        probability = F.interpolate(probability, size=(height, width), mode="bilinear", align_corners=False)
+        return probability[0, 0].cpu().numpy()
+
+    def collect(self, probability, tracker, stamp, frame_width, frame_height):
+        mask = (probability > CONFIDENCE).astype(np.uint8)
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        min_area = MIN_AREA * frame_width * frame_height
+        shapes = []
+        for contour in contours:
+            area = cv2.contourArea(contour)
+            if area < min_area:
+                continue
+            x, y, w, h = cv2.boundingRect(contour)
+            region = probability[y:y + h, x:x + w][mask[y:y + h, x:x + w] > 0]
+            shapes.append((contour, area, (x, y, x + w - 1, y + h - 1), float(region.mean())))
+        if shapes:
+            found = sv.Detections(xyxy=np.array([s[2] for s in shapes], dtype=np.float32),
+                                  confidence=np.array([s[3] for s in shapes], dtype=np.float32),
+                                  class_id=np.zeros(len(shapes), dtype=int),
+                                  data={"index": np.arange(len(shapes))})
+        else:
+            found = sv.Detections.empty()
+        tracked = tracker.update(found, timestamp=stamp)
         detections = []
-        boxes = result.boxes
-        ids = boxes.id.int().tolist() if boxes.id is not None else [None] * len(boxes)
-        for box, track_id in zip(boxes, ids):
-            x1, y1, x2, y2 = map(int, box.xyxy[0])
-            cls = int(box.cls[0])
+        if tracked.tracker_id is None or "index" not in tracked.data:
+            return detections
+        for index, track_id in zip(tracked.data["index"], tracked.tracker_id):
+            contour, area, box, _ = shapes[int(index)]
             detections.append({
-                "id": track_id,
-                "cls": cls,
-                "box": (x1, y1, x2, y2),
-                "distance": self.estimate_distance(cls, (x1, y1, x2, y2), frame_width, frame_height),
+                "id": int(track_id) if track_id >= 0 else None,
+                "box": box,
+                "contour": contour,
+                "area": area,
+                "distance": self.estimate_distance(box, frame_width, frame_height),
             })
         return detections
 
@@ -484,19 +497,13 @@ class App:
         if target is None:
             self.last_seen = None
             self.motion = None
-            self.locked = None
             self.gauges = (None, None)
             for d in detections:
-                self.draw_box(frame, d, 2)
+                self.draw_outline(frame, d, 2)
             return "Target: none"
         match = next((d for d in detections if d["id"] == target), None)
         now = time.monotonic()
         if match is not None:
-            if self.locked is None or self.locked[0] != target:
-                self.locked = (target, match["cls"])
-            locked_cls = self.locked[1]
-            match = dict(match, cls=locked_cls,
-                         distance=self.estimate_distance(locked_cls, match["box"], frame.shape[1], frame.shape[0]))
             self.last_seen = (target, match, now)
             self.gauges = self.measure(target, match, frame.shape[1], frame.shape[0], stamp)
         elif self.last_seen is not None and self.last_seen[0] == target and now - self.last_seen[2] <= LOST_DELAY:
@@ -506,9 +513,9 @@ class App:
             self.gauges = (None, None)
             self.draw_lost(frame)
             return f"Target: ID {target}  |  Lost"
-        self.draw_box(frame, match, 3)
+        self.draw_outline(frame, match, 3)
         self.draw_arrow(frame, match)
-        return f"Target: ID {target}  |  {NAMES.get(match['cls'], 'Object')}  |  {match['distance']:.1f} m"
+        return f"Target: ID {target}  |  {LABEL}  |  {match['distance']:.1f} m"
 
     def measure(self, target, d, frame_width, frame_height, stamp):
         x1, y1, x2, y2 = d["box"]
@@ -540,13 +547,12 @@ class App:
         tip = min(0.5, max(12, width // 40) / length)
         cv2.arrowedLine(frame, start, end, ACCENT_BGR, thickness, cv2.LINE_AA, tipLength=tip)
 
-    def draw_box(self, frame, d, thickness):
+    def draw_outline(self, frame, d, thickness):
         font = cv2.FONT_HERSHEY_SIMPLEX
         x1, y1, x2, y2 = d["box"]
-        name = NAMES.get(d["cls"], "Object")
         prefix = f"ID {d['id']} " if d["id"] is not None else ""
-        label = f"{prefix}{name} {d['distance']:.1f} m"
-        cv2.rectangle(frame, (x1, y1), (x2, y2), ACCENT_BGR, thickness)
+        label = f"{prefix}{LABEL} {d['distance']:.1f} m"
+        cv2.drawContours(frame, [d["contour"]], -1, ACCENT_BGR, thickness, cv2.LINE_AA)
         (tw, th), _ = cv2.getTextSize(label, font, 0.6, 2)
         top = max(y1 - th - 10, 0)
         cv2.rectangle(frame, (x1, top), (x1 + tw + 8, top + th + 10), ACCENT_BGR, -1)

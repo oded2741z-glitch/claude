@@ -2,6 +2,7 @@ import math
 import os
 import tempfile
 import threading
+import time
 import tkinter as tk
 from tkinter import filedialog
 import cv2
@@ -23,6 +24,7 @@ NAMES = {2: "Car", 7: "Truck"}
 WIDTHS = {2: 1.8, 7: 2.5}
 CONFIDENCE = 0.35
 DEFAULT_FOV = 100
+LOST_DELAY = 1.0
 
 TRACKER_CONFIG = """tracker_type: botsort
 track_high_thresh: 0.25
@@ -63,6 +65,7 @@ class App:
         self.display = None
         self.detections = []
         self.target_id = None
+        self.last_seen = None
         self.selected = "Both"
         self.fov = DEFAULT_FOV
         self.status = "Loading model..."
@@ -277,15 +280,32 @@ class App:
     def draw(self, frame, detections):
         target = self.target_id
         if target is None:
+            self.last_seen = None
             for d in detections:
                 self.draw_box(frame, d, 2)
             return "Target: none"
         match = next((d for d in detections if d["id"] == target), None)
+        now = time.monotonic()
+        if match is not None:
+            self.last_seen = (target, match, now)
+        elif self.last_seen is not None and self.last_seen[0] == target and now - self.last_seen[2] <= LOST_DELAY:
+            match = self.last_seen[1]
         if match is None:
             self.draw_lost(frame)
             return f"Target: ID {target}  |  Lost"
         self.draw_box(frame, match, 3)
+        self.draw_arrow(frame, match)
         return f"Target: ID {target}  |  {NAMES.get(match['cls'], 'Object')}  |  {match['distance']:.1f} m"
+
+    def draw_arrow(self, frame, d):
+        height, width = frame.shape[:2]
+        x1, y1, x2, y2 = d["box"]
+        start = (width // 2, height - 1)
+        end = ((x1 + x2) // 2, y2)
+        length = max(math.hypot(end[0] - start[0], end[1] - start[1]), 1)
+        thickness = max(2, width // 200)
+        tip = min(0.5, max(12, width // 40) / length)
+        cv2.arrowedLine(frame, start, end, ACCENT_BGR, thickness, cv2.LINE_AA, tipLength=tip)
 
     def draw_box(self, frame, d, thickness):
         font = cv2.FONT_HERSHEY_SIMPLEX

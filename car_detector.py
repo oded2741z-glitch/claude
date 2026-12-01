@@ -1,3 +1,4 @@
+import json
 import math
 import os
 import tempfile
@@ -6,6 +7,7 @@ import time
 import tkinter as tk
 from tkinter import filedialog
 import cv2
+import numpy as np
 from PIL import Image, ImageTk
 from ultralytics import YOLO
 
@@ -19,6 +21,7 @@ DANGER = "#ff0000"
 
 ACCENT_BGR = (0, 102, 255)
 MODEL_FILE = "yolo26n.pt"
+CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "camera_config.json")
 CLASSES = {"Car": [2], "Truck": [7], "Both": [2, 7]}
 NAMES = {2: "Car", 7: "Truck"}
 WIDTHS = {2: 1.8, 7: 2.5}
@@ -29,6 +32,20 @@ MAX_ANGLE = 30
 MAX_SPEED = 60
 DISTANCE_SMOOTHING = 0.2
 SPEED_SMOOTHING = 0.15
+
+INTRINSIC_FIELDS = [
+    ("fx", "fx (px)", True),
+    ("fy", "fy (px)", True),
+    ("cx", "cx (px)", True),
+    ("cy", "cy (px)", True),
+    ("k1", "k1", False),
+    ("k2", "k2", False),
+    ("p1", "p1", False),
+    ("p2", "p2", False),
+    ("k3", "k3", False),
+    ("width", "Width (px)", True),
+    ("height", "Height (px)", True),
+]
 
 TRACKER_CONFIG = """tracker_type: botsort
 track_high_thresh: 0.25
@@ -76,6 +93,8 @@ class App:
         self.shown_gauges = None
         self.selected = "Both"
         self.fov = DEFAULT_FOV
+        self.camera = self.load_config()
+        self.config_window = None
         self.status = "Loading model..."
         self.mode = tk.StringVar(value=self.selected)
         self.fov_var = tk.StringVar(value=str(DEFAULT_FOV))
@@ -140,14 +159,18 @@ class App:
 
         right = tk.Frame(trackbar, bg=BAR)
         right.grid(row=0, column=2, sticky="e")
+        self.make_button(right, "Config", self.open_config).pack(side=tk.LEFT, padx=(0, 12))
         tk.Label(right, text="Camera FOV (deg):", bg=BAR, fg=MUTED,
                  font=("Segoe UI", 10)).pack(side=tk.LEFT, padx=(0, 6))
-        tk.Spinbox(right, from_=30, to=170, increment=5, width=5,
-                   textvariable=self.fov_var, bg=BUTTON, fg=TEXT,
-                   buttonbackground=BUTTON, insertbackground=TEXT,
-                   relief=tk.FLAT, bd=0, highlightthickness=1,
-                   highlightbackground=BAR, highlightcolor=ACCENT,
-                   font=("Segoe UI", 10)).pack(side=tk.LEFT, padx=2, ipady=3)
+        self.fov_spinbox = tk.Spinbox(right, from_=30, to=170, increment=5, width=5,
+                                      textvariable=self.fov_var, bg=BUTTON, fg=TEXT,
+                                      buttonbackground=BUTTON, insertbackground=TEXT,
+                                      disabledbackground=BUTTON, disabledforeground=MUTED,
+                                      relief=tk.FLAT, bd=0, highlightthickness=1,
+                                      highlightbackground=BAR, highlightcolor=ACCENT,
+                                      font=("Segoe UI", 10))
+        self.fov_spinbox.pack(side=tk.LEFT, padx=2, ipady=3)
+        self.update_fov_state()
 
         content = tk.Frame(self.root, bg=PANEL, highlightthickness=1, highlightbackground=BAR)
         content.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=8)
@@ -196,10 +219,10 @@ class App:
                          relief=tk.FLAT, bd=0, highlightthickness=1, highlightbackground=BAR,
                          font=("Segoe UI", 10), padx=12, pady=4, cursor="hand2")
 
-    def dark_title_bar(self):
+    def dark_title_bar(self, window=None):
         try:
             import ctypes
-            hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id())
+            hwnd = ctypes.windll.user32.GetParent((window or self.root).winfo_id())
             value = ctypes.c_int(1)
             for attribute in (20, 19):
                 result = ctypes.windll.dwmapi.DwmSetWindowAttribute(
@@ -208,6 +231,115 @@ class App:
                     break
         except Exception:
             pass
+
+    def load_config(self):
+        camera = {"use_intrinsics": False}
+        for key, _, _ in INTRINSIC_FIELDS:
+            camera[key] = None
+        try:
+            with open(CONFIG_FILE) as file:
+                saved = json.load(file)
+            for key in camera:
+                if key in saved:
+                    camera[key] = saved[key]
+        except Exception:
+            pass
+        if camera["use_intrinsics"] and any(
+                not isinstance(camera[key], (int, float)) or (key in ("fx", "fy", "width", "height") and camera[key] <= 0)
+                for key, _, required in INTRINSIC_FIELDS if required):
+            camera["use_intrinsics"] = False
+        return camera
+
+    def update_fov_state(self):
+        self.fov_spinbox.configure(state="disabled" if self.camera["use_intrinsics"] else "normal")
+
+    def open_config(self):
+        if self.config_window is not None and self.config_window.winfo_exists():
+            self.config_window.lift()
+            return
+        window = tk.Toplevel(self.root, bg=BAR)
+        window.title("Config")
+        window.resizable(False, False)
+        window.transient(self.root)
+        self.config_window = window
+
+        body = tk.Frame(window, bg=PANEL, highlightthickness=1, highlightbackground=BAR)
+        body.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
+
+        use_var = tk.BooleanVar(value=self.camera["use_intrinsics"])
+        tk.Checkbutton(body, text="Use Intrinsics", variable=use_var,
+                       bg=PANEL, fg=TEXT, selectcolor=BUTTON,
+                       activebackground=PANEL, activeforeground=ACCENT,
+                       highlightthickness=0, bd=0, font=("Segoe UI", 10),
+                       cursor="hand2").grid(row=0, column=0, columnspan=4, sticky="w", padx=12, pady=(12, 8))
+
+        sections = [("Camera Matrix", 0, 4), ("Distortion", 4, 9), ("Calibration Resolution", 9, 11)]
+        variables = {}
+        row = 1
+        for title, first, last in sections:
+            tk.Label(body, text=title, bg=PANEL, fg=ACCENT,
+                     font=("Segoe UI", 10, "bold")).grid(row=row, column=0, columnspan=4,
+                                                         sticky="w", padx=12, pady=(8, 4))
+            row += 1
+            for index, (key, label, _) in enumerate(INTRINSIC_FIELDS[first:last]):
+                column = (index % 2) * 2
+                if index and index % 2 == 0:
+                    row += 1
+                value = self.camera[key]
+                variables[key] = tk.StringVar(value="" if value is None else f"{value:g}")
+                tk.Label(body, text=label, bg=PANEL, fg=MUTED,
+                         font=("Segoe UI", 10)).grid(row=row, column=column, sticky="w", padx=(12, 6), pady=3)
+                tk.Entry(body, textvariable=variables[key], width=12, bg=BUTTON, fg=TEXT,
+                         insertbackground=TEXT, relief=tk.FLAT, bd=0, highlightthickness=1,
+                         highlightbackground=BAR, highlightcolor=ACCENT,
+                         font=("Segoe UI", 10)).grid(row=row, column=column + 1, sticky="w",
+                                                     padx=(0, 12), pady=3, ipady=3)
+            row += 1
+
+        message = tk.Label(body, text="", bg=PANEL, fg=ACCENT, font=("Segoe UI", 10))
+        message.grid(row=row, column=0, columnspan=4, sticky="w", padx=12, pady=(8, 0))
+        row += 1
+
+        buttons = tk.Frame(body, bg=PANEL)
+        buttons.grid(row=row, column=0, columnspan=4, sticky="e", padx=12, pady=12)
+        self.make_button(buttons, "Cancel", window.destroy).pack(side=tk.RIGHT, padx=(4, 0))
+        self.make_button(buttons, "Save",
+                         lambda: self.save_config(window, use_var, variables, message)).pack(side=tk.RIGHT)
+
+        window.update_idletasks()
+        self.dark_title_bar(window)
+        window.grab_set()
+
+    def save_config(self, window, use_var, variables, message):
+        camera = {"use_intrinsics": use_var.get()}
+        for key, label, required in INTRINSIC_FIELDS:
+            text = variables[key].get().strip()
+            if not text:
+                if camera["use_intrinsics"] and required:
+                    message.configure(text=f"Missing value: {label}")
+                    return
+                camera[key] = None
+                continue
+            try:
+                camera[key] = float(text)
+            except ValueError:
+                message.configure(text=f"Invalid number: {label}")
+                return
+        if camera["use_intrinsics"]:
+            for key in ("fx", "fy", "width", "height"):
+                if camera[key] <= 0:
+                    message.configure(text=f"Must be positive: {key}")
+                    return
+        try:
+            with open(CONFIG_FILE, "w") as file:
+                json.dump(camera, file, indent=2)
+        except OSError as error:
+            message.configure(text=f"Cannot save: {error}")
+            return
+        self.camera = camera
+        self.motion = None
+        self.update_fov_state()
+        window.destroy()
 
     def load_model(self):
         self.get_model()
@@ -284,9 +416,26 @@ class App:
             hit = min(hits, key=lambda d: (d["box"][2] - d["box"][0]) * (d["box"][3] - d["box"][1]))
             self.target_id = hit["id"]
 
-    def estimate_distance(self, cls, box_width, frame_width):
+    def normalize(self, points, frame_width, frame_height):
+        camera = self.camera
+        if camera["use_intrinsics"]:
+            scale_x = frame_width / camera["width"]
+            scale_y = frame_height / camera["height"]
+            matrix = np.array([[camera["fx"] * scale_x, 0, camera["cx"] * scale_x],
+                               [0, camera["fy"] * scale_y, camera["cy"] * scale_y],
+                               [0, 0, 1]], dtype=np.float64)
+            distortion = np.array([camera[key] or 0.0 for key in ("k1", "k2", "p1", "p2", "k3")],
+                                  dtype=np.float64)
+            array = np.array(points, dtype=np.float64).reshape(-1, 1, 2)
+            return [float(p[0][0]) for p in cv2.undistortPoints(array, matrix, distortion)]
         focal = (frame_width / 2) / math.tan(math.radians(self.fov) / 2)
-        return WIDTHS.get(cls, 1.8) * focal / max(box_width, 1)
+        return [(x - frame_width / 2) / focal for x, _ in points]
+
+    def estimate_distance(self, cls, box, frame_width, frame_height):
+        x1, y1, x2, y2 = box
+        middle = (y1 + y2) / 2
+        left, right = self.normalize([(x1, middle), (x2, middle)], frame_width, frame_height)
+        return WIDTHS.get(cls, 1.8) / max(right - left, 1e-6)
 
     def run(self, source, name):
         capture = cv2.VideoCapture(source)
@@ -305,7 +454,7 @@ class App:
             result = model.track(frame, classes=CLASSES[selected], conf=CONFIDENCE,
                                  agnostic_nms=True, tracker=self.tracker_file,
                                  persist=True, verbose=False)[0]
-            detections = self.collect(result, frame.shape[1])
+            detections = self.collect(result, frame.shape[1], frame.shape[0])
             info = self.draw(frame, detections, stamp)
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             with self.frame_lock:
@@ -315,7 +464,7 @@ class App:
         capture.release()
         self.status = f"{name}  |  Stopped" if self.stop_event.is_set() else f"{name}  |  Finished"
 
-    def collect(self, result, frame_width):
+    def collect(self, result, frame_width, frame_height):
         detections = []
         boxes = result.boxes
         ids = boxes.id.int().tolist() if boxes.id is not None else [None] * len(boxes)
@@ -326,7 +475,7 @@ class App:
                 "id": track_id,
                 "cls": cls,
                 "box": (x1, y1, x2, y2),
-                "distance": self.estimate_distance(cls, x2 - x1, frame_width),
+                "distance": self.estimate_distance(cls, (x1, y1, x2, y2), frame_width, frame_height),
             })
         return detections
 
@@ -347,9 +496,9 @@ class App:
                 self.locked = (target, match["cls"])
             locked_cls = self.locked[1]
             match = dict(match, cls=locked_cls,
-                         distance=self.estimate_distance(locked_cls, match["box"][2] - match["box"][0], frame.shape[1]))
+                         distance=self.estimate_distance(locked_cls, match["box"], frame.shape[1], frame.shape[0]))
             self.last_seen = (target, match, now)
-            self.gauges = self.measure(target, match, frame.shape[1], stamp)
+            self.gauges = self.measure(target, match, frame.shape[1], frame.shape[0], stamp)
         elif self.last_seen is not None and self.last_seen[0] == target and now - self.last_seen[2] <= LOST_DELAY:
             match = self.last_seen[1]
         if match is None:
@@ -361,10 +510,10 @@ class App:
         self.draw_arrow(frame, match)
         return f"Target: ID {target}  |  {NAMES.get(match['cls'], 'Object')}  |  {match['distance']:.1f} m"
 
-    def measure(self, target, d, frame_width, stamp):
+    def measure(self, target, d, frame_width, frame_height, stamp):
         x1, y1, x2, y2 = d["box"]
-        focal = (frame_width / 2) / math.tan(math.radians(self.fov) / 2)
-        angle = math.degrees(math.atan(((x1 + x2) / 2 - frame_width / 2) / focal))
+        center = self.normalize([((x1 + x2) / 2, (y1 + y2) / 2)], frame_width, frame_height)[0]
+        angle = math.degrees(math.atan(center))
         if abs(angle) < 0.5:
             direction_text = "0°"
         else:

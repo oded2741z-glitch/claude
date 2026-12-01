@@ -1,3 +1,6 @@
+import math
+import os
+import tempfile
 import threading
 import tkinter as tk
 from tkinter import filedialog
@@ -17,18 +20,38 @@ ACCENT_BGR = (0, 102, 255)
 MODEL_FILE = "yolo26n.pt"
 CLASSES = {"Car": [2], "Truck": [7], "Both": [2, 7]}
 NAMES = {2: "Car", 7: "Truck"}
+WIDTHS = {2: 1.8, 7: 2.5}
 CONFIDENCE = 0.35
+DEFAULT_FOV = 100
+
+TRACKER_CONFIG = """tracker_type: botsort
+track_high_thresh: 0.25
+track_low_thresh: 0.1
+new_track_thresh: 0.25
+track_buffer: 300
+match_thresh: 0.8
+fuse_score: True
+gmc_method: none
+proximity_thresh: 0.5
+appearance_thresh: 0.8
+with_reid: True
+model: auto
+"""
 
 
 class App:
     def __init__(self, root):
         self.root = root
         self.root.title("Car Detector")
-        self.root.geometry("1000x700")
-        self.root.minsize(640, 480)
+        self.root.geometry("1100x760")
+        self.root.minsize(760, 520)
         self.root.configure(bg=BAR)
         self.icon = tk.PhotoImage(width=16, height=16)
         self.root.iconphoto(True, self.icon)
+
+        self.tracker_file = os.path.join(tempfile.gettempdir(), "car_detector_botsort.yaml")
+        with open(self.tracker_file, "w") as file:
+            file.write(TRACKER_CONFIG)
 
         self.model = None
         self.model_lock = threading.Lock()
@@ -37,9 +60,15 @@ class App:
         self.worker = None
         self.latest = None
         self.photo = None
+        self.display = None
+        self.detections = []
+        self.target_id = None
         self.selected = "Both"
+        self.fov = DEFAULT_FOV
         self.status = "Loading model..."
         self.mode = tk.StringVar(value=self.selected)
+        self.fov_var = tk.StringVar(value=str(DEFAULT_FOV))
+        self.fov_var.trace_add("write", self.change_fov)
 
         self.build_ui()
         self.root.update_idletasks()
@@ -50,7 +79,7 @@ class App:
 
     def build_ui(self):
         toolbar = tk.Frame(self.root, bg=BAR)
-        toolbar.pack(side=tk.TOP, fill=tk.X, padx=8, pady=8)
+        toolbar.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(8, 4))
 
         tk.Label(toolbar, text="Car Detector", bg=BAR, fg=ACCENT,
                  font=("Segoe UI", 13, "bold")).pack(side=tk.LEFT, padx=(0, 16))
@@ -77,14 +106,34 @@ class App:
                   font=("Segoe UI", 10), padx=12, pady=4,
                   cursor="hand2").pack(side=tk.RIGHT, padx=2)
 
+        trackbar = tk.Frame(self.root, bg=BAR)
+        trackbar.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(0, 8))
+
+        tk.Label(trackbar, text="Target:", bg=BAR, fg=MUTED,
+                 font=("Segoe UI", 10)).pack(side=tk.LEFT, padx=(0, 6))
+        self.make_button(trackbar, "Nearest", self.select_nearest).pack(side=tk.LEFT, padx=2)
+        self.make_button(trackbar, "Release", self.release_target).pack(side=tk.LEFT, padx=2)
+        tk.Label(trackbar, text="Click a vehicle to track it", bg=BAR, fg=MUTED,
+                 font=("Segoe UI", 10)).pack(side=tk.LEFT, padx=(10, 0))
+
+        tk.Spinbox(trackbar, from_=30, to=170, increment=5, width=5,
+                   textvariable=self.fov_var, bg=BUTTON, fg=TEXT,
+                   buttonbackground=BUTTON, insertbackground=TEXT,
+                   relief=tk.FLAT, bd=0, highlightthickness=1,
+                   highlightbackground=BAR, highlightcolor=ACCENT,
+                   font=("Segoe UI", 10)).pack(side=tk.RIGHT, padx=2, ipady=3)
+        tk.Label(trackbar, text="Camera FOV (deg):", bg=BAR, fg=MUTED,
+                 font=("Segoe UI", 10)).pack(side=tk.RIGHT, padx=(0, 6))
+
         content = tk.Frame(self.root, bg=PANEL, highlightthickness=1, highlightbackground=BAR)
         content.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=8)
         content.pack_propagate(False)
 
-        self.view = tk.Label(content, bg=PANEL, fg=ACCENT,
+        self.view = tk.Label(content, bg=PANEL, fg=ACCENT, bd=0, highlightthickness=0,
                              text="Open a video or start the camera",
                              font=("Segoe UI", 14))
         self.view.pack(fill=tk.BOTH, expand=True)
+        self.view.bind("<Button-1>", self.click)
 
         self.status_label = tk.Label(self.root, text=self.status, bg=BAR, fg=MUTED,
                                      anchor="w", font=("Segoe UI", 10))
@@ -123,6 +172,14 @@ class App:
     def change_mode(self):
         self.selected = self.mode.get()
 
+    def change_fov(self, *args):
+        try:
+            value = float(self.fov_var.get())
+        except ValueError:
+            return
+        if 10 <= value <= 175:
+            self.fov = value
+
     def open_video(self):
         path = filedialog.askopenfilename(
             title="Open Video",
@@ -136,6 +193,9 @@ class App:
     def start(self, source, name):
         self.stop()
         self.stop_event.clear()
+        self.target_id = None
+        with self.frame_lock:
+            self.detections = []
         self.status = f"Opening {name}..."
         self.worker = threading.Thread(target=self.run, args=(source, name), daemon=True)
         self.worker.start()
@@ -146,40 +206,106 @@ class App:
             self.worker.join(timeout=3)
         self.worker = None
 
+    def select_nearest(self):
+        with self.frame_lock:
+            candidates = [d for d in self.detections if d["id"] is not None]
+        if not candidates:
+            self.status = "No vehicle to select"
+            return
+        self.target_id = min(candidates, key=lambda d: d["distance"])["id"]
+
+    def release_target(self):
+        self.target_id = None
+
+    def click(self, event):
+        if self.display is None:
+            return
+        offset_x, offset_y, scale = self.display
+        x = (event.x - offset_x) / scale
+        y = (event.y - offset_y) / scale
+        with self.frame_lock:
+            hits = [d for d in self.detections if d["id"] is not None
+                    and d["box"][0] <= x <= d["box"][2] and d["box"][1] <= y <= d["box"][3]]
+        if hits:
+            hit = min(hits, key=lambda d: (d["box"][2] - d["box"][0]) * (d["box"][3] - d["box"][1]))
+            self.target_id = hit["id"]
+
+    def estimate_distance(self, cls, box_width, frame_width):
+        focal = (frame_width / 2) / math.tan(math.radians(self.fov) / 2)
+        return WIDTHS.get(cls, 1.8) * focal / max(box_width, 1)
+
     def run(self, source, name):
         capture = cv2.VideoCapture(source)
         if not capture.isOpened():
             self.status = f"Cannot open {name}"
             return
         model = self.get_model()
+        first = True
         while not self.stop_event.is_set():
             ok, frame = capture.read()
             if not ok:
                 break
             selected = self.selected
-            result = model.predict(frame, classes=CLASSES[selected],
-                                   conf=CONFIDENCE, agnostic_nms=True, verbose=False)[0]
-            count = self.draw(frame, result)
+            result = model.track(frame, classes=CLASSES[selected], conf=CONFIDENCE,
+                                 agnostic_nms=True, tracker=self.tracker_file,
+                                 persist=not first, verbose=False)[0]
+            first = False
+            detections = self.collect(result, frame.shape[1])
+            info = self.draw(frame, detections)
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             with self.frame_lock:
                 self.latest = rgb
-            self.status = f"{name}  |  Detect: {selected}  |  Found: {count}"
+                self.detections = detections
+            self.status = f"{name}  |  Detect: {selected}  |  Found: {len(detections)}  |  {info}"
         capture.release()
         self.status = f"{name}  |  Stopped" if self.stop_event.is_set() else f"{name}  |  Finished"
 
-    def draw(self, frame, result):
-        font = cv2.FONT_HERSHEY_SIMPLEX
-        count = 0
-        for box in result.boxes:
+    def collect(self, result, frame_width):
+        detections = []
+        boxes = result.boxes
+        ids = boxes.id.int().tolist() if boxes.id is not None else [None] * len(boxes)
+        for box, track_id in zip(boxes, ids):
             x1, y1, x2, y2 = map(int, box.xyxy[0])
-            label = f"{NAMES.get(int(box.cls[0]), 'Object')} {float(box.conf[0]):.0%}"
-            cv2.rectangle(frame, (x1, y1), (x2, y2), ACCENT_BGR, 2)
-            (tw, th), _ = cv2.getTextSize(label, font, 0.6, 2)
-            top = max(y1 - th - 10, 0)
-            cv2.rectangle(frame, (x1, top), (x1 + tw + 8, top + th + 10), ACCENT_BGR, -1)
-            cv2.putText(frame, label, (x1 + 4, top + th + 4), font, 0.6, (255, 255, 255), 2)
-            count += 1
-        return count
+            cls = int(box.cls[0])
+            detections.append({
+                "id": track_id,
+                "cls": cls,
+                "box": (x1, y1, x2, y2),
+                "distance": self.estimate_distance(cls, x2 - x1, frame_width),
+            })
+        return detections
+
+    def draw(self, frame, detections):
+        target = self.target_id
+        if target is None:
+            for d in detections:
+                self.draw_box(frame, d, 2)
+            return "Target: none"
+        match = next((d for d in detections if d["id"] == target), None)
+        if match is None:
+            self.draw_lost(frame)
+            return f"Target: ID {target}  |  Lost"
+        self.draw_box(frame, match, 3)
+        return f"Target: ID {target}  |  {NAMES.get(match['cls'], 'Object')}  |  {match['distance']:.1f} m"
+
+    def draw_box(self, frame, d, thickness):
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        x1, y1, x2, y2 = d["box"]
+        name = NAMES.get(d["cls"], "Object")
+        prefix = f"ID {d['id']} " if d["id"] is not None else ""
+        label = f"{prefix}{name} {d['distance']:.1f} m"
+        cv2.rectangle(frame, (x1, y1), (x2, y2), ACCENT_BGR, thickness)
+        (tw, th), _ = cv2.getTextSize(label, font, 0.6, 2)
+        top = max(y1 - th - 10, 0)
+        cv2.rectangle(frame, (x1, top), (x1 + tw + 8, top + th + 10), ACCENT_BGR, -1)
+        cv2.putText(frame, label, (x1 + 4, top + th + 4), font, 0.6, (255, 255, 255), 2)
+
+    def draw_lost(self, frame):
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        label = "Lost"
+        (tw, th), _ = cv2.getTextSize(label, font, 1.2, 3)
+        cv2.rectangle(frame, (10, 10), (tw + 30, th + 34), ACCENT_BGR, -1)
+        cv2.putText(frame, label, (20, th + 22), font, 1.2, (255, 255, 255), 3)
 
     def refresh(self):
         with self.frame_lock:
@@ -194,6 +320,7 @@ class App:
             image = image.resize(size, Image.BILINEAR)
             self.photo = ImageTk.PhotoImage(image)
             self.view.configure(image=self.photo, text="")
+            self.display = ((width - size[0]) / 2, (height - size[1]) / 2, scale)
         if self.status_label.cget("text") != self.status:
             self.status_label.configure(text=self.status)
         self.root.after(15, self.refresh)

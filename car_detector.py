@@ -25,6 +25,10 @@ WIDTHS = {2: 1.8, 7: 2.5}
 CONFIDENCE = 0.35
 DEFAULT_FOV = 100
 LOST_DELAY = 1.0
+MAX_ANGLE = 30
+MAX_SPEED = 60
+DISTANCE_SMOOTHING = 0.2
+SPEED_SMOOTHING = 0.15
 
 TRACKER_CONFIG = """tracker_type: botsort
 track_high_thresh: 0.25
@@ -45,8 +49,8 @@ class App:
     def __init__(self, root):
         self.root = root
         self.root.title("Car Detector")
-        self.root.geometry("1100x760")
-        self.root.minsize(760, 520)
+        self.root.geometry("1200x820")
+        self.root.minsize(1100, 600)
         self.root.configure(bg=BAR)
         self.icon = tk.PhotoImage(width=16, height=16)
         self.root.iconphoto(True, self.icon)
@@ -66,6 +70,10 @@ class App:
         self.detections = []
         self.target_id = None
         self.last_seen = None
+        self.motion = None
+        self.locked = None
+        self.gauges = (None, None)
+        self.shown_gauges = None
         self.selected = "Both"
         self.fov = DEFAULT_FOV
         self.status = "Loading model..."
@@ -111,22 +119,35 @@ class App:
 
         trackbar = tk.Frame(self.root, bg=BAR)
         trackbar.pack(side=tk.TOP, fill=tk.X, padx=8, pady=(0, 8))
+        trackbar.columnconfigure(0, weight=1, uniform="side")
+        trackbar.columnconfigure(2, weight=1, uniform="side")
 
-        tk.Label(trackbar, text="Target:", bg=BAR, fg=MUTED,
+        left = tk.Frame(trackbar, bg=BAR)
+        left.grid(row=0, column=0, sticky="w")
+        tk.Label(left, text="Target:", bg=BAR, fg=MUTED,
                  font=("Segoe UI", 10)).pack(side=tk.LEFT, padx=(0, 6))
-        self.make_button(trackbar, "Nearest", self.select_nearest).pack(side=tk.LEFT, padx=2)
-        self.make_button(trackbar, "Release", self.release_target).pack(side=tk.LEFT, padx=2)
-        tk.Label(trackbar, text="Click a vehicle to track it", bg=BAR, fg=MUTED,
+        self.make_button(left, "Nearest", self.select_nearest).pack(side=tk.LEFT, padx=2)
+        self.make_button(left, "Release", self.release_target).pack(side=tk.LEFT, padx=2)
+        tk.Label(left, text="Click a vehicle to track it", bg=BAR, fg=MUTED,
                  font=("Segoe UI", 10)).pack(side=tk.LEFT, padx=(10, 0))
 
-        tk.Spinbox(trackbar, from_=30, to=170, increment=5, width=5,
+        center = tk.Frame(trackbar, bg=BAR)
+        center.grid(row=0, column=1)
+        self.direction_gauge = self.make_gauge(center, "Direction")
+        self.direction_gauge.pack(side=tk.LEFT, padx=4)
+        self.speed_gauge = self.make_gauge(center, "Rel. Speed")
+        self.speed_gauge.pack(side=tk.LEFT, padx=4)
+
+        right = tk.Frame(trackbar, bg=BAR)
+        right.grid(row=0, column=2, sticky="e")
+        tk.Label(right, text="Camera FOV (deg):", bg=BAR, fg=MUTED,
+                 font=("Segoe UI", 10)).pack(side=tk.LEFT, padx=(0, 6))
+        tk.Spinbox(right, from_=30, to=170, increment=5, width=5,
                    textvariable=self.fov_var, bg=BUTTON, fg=TEXT,
                    buttonbackground=BUTTON, insertbackground=TEXT,
                    relief=tk.FLAT, bd=0, highlightthickness=1,
                    highlightbackground=BAR, highlightcolor=ACCENT,
-                   font=("Segoe UI", 10)).pack(side=tk.RIGHT, padx=2, ipady=3)
-        tk.Label(trackbar, text="Camera FOV (deg):", bg=BAR, fg=MUTED,
-                 font=("Segoe UI", 10)).pack(side=tk.RIGHT, padx=(0, 6))
+                   font=("Segoe UI", 10)).pack(side=tk.LEFT, padx=2, ipady=3)
 
         content = tk.Frame(self.root, bg=PANEL, highlightthickness=1, highlightbackground=BAR)
         content.pack(side=tk.TOP, fill=tk.BOTH, expand=True, padx=8)
@@ -141,6 +162,33 @@ class App:
         self.status_label = tk.Label(self.root, text=self.status, bg=BAR, fg=MUTED,
                                      anchor="w", font=("Segoe UI", 10))
         self.status_label.pack(side=tk.BOTTOM, fill=tk.X, padx=8, pady=6)
+
+    def make_gauge(self, parent, caption):
+        canvas = tk.Canvas(parent, width=140, height=78, bg=BAR, bd=0,
+                           highlightthickness=1, highlightbackground=BAR)
+        canvas.create_text(70, 8, text=caption, fill=MUTED, font=("Segoe UI", 9))
+        canvas.create_arc(32, 20, 108, 96, start=0, extent=180, style=tk.ARC,
+                          outline=BUTTON, width=6)
+        canvas.create_line(70, 17, 70, 25, fill=MUTED, width=1)
+        canvas.create_line(70, 58, 70, 28, fill=MUTED, width=3, capstyle=tk.ROUND, tags="needle")
+        canvas.create_oval(66, 54, 74, 62, fill=MUTED, outline="", tags="hub")
+        canvas.create_text(70, 71, text="--", fill=MUTED, font=("Segoe UI", 9, "bold"), tags="value")
+        return canvas
+
+    def set_gauge(self, canvas, reading):
+        if reading is None:
+            fraction, text, color = 0.0, "--", MUTED
+        else:
+            fraction, text = reading
+            color = ACCENT
+        fraction = max(-1.0, min(1.0, fraction))
+        angle = math.radians(fraction * 90)
+        x = 70 + 30 * math.sin(angle)
+        y = 58 - 30 * math.cos(angle)
+        canvas.coords("needle", 70, 58, x, y)
+        canvas.itemconfigure("needle", fill=color)
+        canvas.itemconfigure("hub", fill=color)
+        canvas.itemconfigure("value", text=text, fill=TEXT if reading is not None else MUTED)
 
     def make_button(self, parent, text, command):
         return tk.Button(parent, text=text, command=command, bg=BUTTON, fg=TEXT,
@@ -197,6 +245,8 @@ class App:
         self.stop()
         self.stop_event.clear()
         self.target_id = None
+        self.motion = None
+        self.gauges = (None, None)
         with self.frame_lock:
             self.detections = []
         self.status = f"Opening {name}..."
@@ -219,6 +269,7 @@ class App:
 
     def release_target(self):
         self.target_id = None
+        self.gauges = (None, None)
 
     def click(self, event):
         if self.display is None:
@@ -244,16 +295,18 @@ class App:
             return
         self.get_model()
         model = YOLO(MODEL_FILE)
+        is_file = source != 0
         while not self.stop_event.is_set():
             ok, frame = capture.read()
             if not ok:
                 break
+            stamp = capture.get(cv2.CAP_PROP_POS_MSEC) / 1000 if is_file else time.monotonic()
             selected = self.selected
             result = model.track(frame, classes=CLASSES[selected], conf=CONFIDENCE,
                                  agnostic_nms=True, tracker=self.tracker_file,
                                  persist=True, verbose=False)[0]
             detections = self.collect(result, frame.shape[1])
-            info = self.draw(frame, detections)
+            info = self.draw(frame, detections, stamp)
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             with self.frame_lock:
                 self.latest = rgb
@@ -277,25 +330,56 @@ class App:
             })
         return detections
 
-    def draw(self, frame, detections):
+    def draw(self, frame, detections, stamp):
         target = self.target_id
         if target is None:
             self.last_seen = None
+            self.motion = None
+            self.locked = None
+            self.gauges = (None, None)
             for d in detections:
                 self.draw_box(frame, d, 2)
             return "Target: none"
         match = next((d for d in detections if d["id"] == target), None)
         now = time.monotonic()
         if match is not None:
+            if self.locked is None or self.locked[0] != target:
+                self.locked = (target, match["cls"])
+            locked_cls = self.locked[1]
+            match = dict(match, cls=locked_cls,
+                         distance=self.estimate_distance(locked_cls, match["box"][2] - match["box"][0], frame.shape[1]))
             self.last_seen = (target, match, now)
+            self.gauges = self.measure(target, match, frame.shape[1], stamp)
         elif self.last_seen is not None and self.last_seen[0] == target and now - self.last_seen[2] <= LOST_DELAY:
             match = self.last_seen[1]
         if match is None:
+            self.motion = None
+            self.gauges = (None, None)
             self.draw_lost(frame)
             return f"Target: ID {target}  |  Lost"
         self.draw_box(frame, match, 3)
         self.draw_arrow(frame, match)
         return f"Target: ID {target}  |  {NAMES.get(match['cls'], 'Object')}  |  {match['distance']:.1f} m"
+
+    def measure(self, target, d, frame_width, stamp):
+        x1, y1, x2, y2 = d["box"]
+        focal = (frame_width / 2) / math.tan(math.radians(self.fov) / 2)
+        angle = math.degrees(math.atan(((x1 + x2) / 2 - frame_width / 2) / focal))
+        if abs(angle) < 0.5:
+            direction_text = "0°"
+        else:
+            direction_text = f"{abs(angle):.0f}° {'R' if angle > 0 else 'L'}"
+        direction = (angle / MAX_ANGLE, direction_text)
+
+        motion = self.motion
+        if motion is None or motion["id"] != target or stamp <= motion["stamp"]:
+            self.motion = {"id": target, "distance": d["distance"], "stamp": stamp, "speed": None}
+            return direction, None
+        distance = motion["distance"] + DISTANCE_SMOOTHING * (d["distance"] - motion["distance"])
+        raw = (distance - motion["distance"]) / (stamp - motion["stamp"]) * 3.6
+        speed = raw if motion["speed"] is None else motion["speed"] + SPEED_SMOOTHING * (raw - motion["speed"])
+        self.motion = {"id": target, "distance": distance, "stamp": stamp, "speed": speed}
+        return direction, (speed / MAX_SPEED, f"{speed:+.0f} km/h")
 
     def draw_arrow(self, frame, d):
         height, width = frame.shape[:2]
@@ -340,6 +424,11 @@ class App:
             self.photo = ImageTk.PhotoImage(image)
             self.view.configure(image=self.photo, text="")
             self.display = ((width - size[0]) / 2, (height - size[1]) / 2, scale)
+        gauges = self.gauges
+        if gauges != self.shown_gauges:
+            self.set_gauge(self.direction_gauge, gauges[0])
+            self.set_gauge(self.speed_gauge, gauges[1])
+            self.shown_gauges = gauges
         if self.status_label.cget("text") != self.status:
             self.status_label.configure(text=self.status)
         self.root.after(15, self.refresh)

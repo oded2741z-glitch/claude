@@ -1924,17 +1924,18 @@ def jumpscare():
 # ---------------------------------------------------------------- stage 1: questions
 
 QUESTIONS = [
-    "Are you alone right now?",
-    "Do you like birthday parties?",
-    "Is anyone else home tonight?",
-    "Did you have an imaginary friend when you were little?",
-    "Did your friend ever have a name?",
-    "Did your friend make you laugh?",
-    "Did anyone else ever see your friend?",
-    "Did your friend ever ask you to keep a secret?",
-    "Did you ever say goodbye to your friend?",
-    "Do you think your friend is still waiting for you?",
+    ("Are you alone right now?", "Then who is standing behind you?"),
+    ("Do you like birthday parties?", "Everyone likes parties. Think again."),
+    ("Is anyone else home tonight?", "Good. Then no one will hear."),
+    ("Did you have an imaginary friend when you were little?", "Sometimes people lie when it makes them uncomfortable."),
+    ("Did your friend ever have a name?", "He remembers his name. Do you?"),
+    ("Did your friend make you laugh?", "That's not what he told us."),
+    ("Did anyone else ever see your friend?", "Someone did."),
+    ("Did your friend ever ask you to keep a secret?", "You kept it very well."),
+    ("Did you ever say goodbye to your friend?", "He's still waiting for you to say it."),
+    ("Do you think your friend is still waiting for you?", "Think again."),
 ]
+NO_REPLY_MS = 2200
 
 
 def wait_answer(row):
@@ -1962,18 +1963,28 @@ def wait_answer(row):
     return v
 
 
-def ask_question(text):
+def ask_question(text, no_reply=None):
     q = Text("", "h2", eff=SHADOW)
     row = Row([Button("YES"), Button("NO")], hidden=True)
-    show_panel([Eye(), q, row])
+    reply = Text("", "story", color=BLOOD, eff=SHADOW)
+    show_panel([Eye(), q, row, reply])
     yield from type_text(q, text)
     row.hidden = False
-    return (yield from wait_answer(row))
+    v = yield from wait_answer(row)
+    if v is False and no_reply:
+        yield 350
+        P.glitch = (0.0, 3, 45, now_ms() + 220)
+        R.shake_boost = 3
+        S.shake_until = now_ms() + 220
+        buzz_soft()
+        reply.text = no_reply
+        yield NO_REPLY_MS
+    return v
 
 
 def stage_questions():
-    for q in QUESTIONS:
-        yield from ask_question(q)
+    for q, no_reply in QUESTIONS:
+        yield from ask_question(q, no_reply)
         hide_panel()
         yield 800
     show_panel([Text("Your answers have been recorded.", "h2")])

@@ -40,6 +40,12 @@ MEAN = (0.485, 0.456, 0.406)
 STD = (0.229, 0.224, 0.225)
 DEFAULT_FOV = 100
 LOST_DELAY = 1.0
+REACQUIRE_RADIUS = 1.5
+REACQUIRE_GROWTH = 1.0
+SIZE_RATIO = 2.0
+COLOR_THRESHOLD = 0.5
+HISTOGRAM_BINS = [16, 8]
+HISTOGRAM_UPDATE = 0.1
 MAX_ANGLE = 30
 MAX_SPEED = 60
 DISTANCE_SMOOTHING = 0.2
@@ -93,6 +99,8 @@ class App:
         self.last_seen = None
         self.motion = None
         self.track_distances = {}
+        self.track_first_seen = {}
+        self.profile = None
         self.gauges = (None, None)
         self.shown_gauges = None
         self.fov = DEFAULT_FOV
@@ -413,6 +421,8 @@ class App:
         self.target_id = None
         self.motion = None
         self.track_distances = {}
+        self.track_first_seen = {}
+        self.profile = None
         self.gauges = (None, None)
         with self.frame_lock:
             self.detections = []
@@ -555,6 +565,7 @@ class App:
             track_id = int(track_id) if track_id >= 0 else None
             distance = self.estimate_distance(box, frame_width, frame_height)
             if track_id is not None:
+                self.track_first_seen.setdefault(track_id, stamp)
                 last = self.track_distances.get(track_id)
                 if last is not None and 0 < stamp - last[1] <= LOST_DELAY:
                     distance = last[0] + (1 - smoothing) * (distance - last[0])
@@ -578,8 +589,13 @@ class App:
                 self.draw_outline(frame, d, 2)
             return "Target: none"
         match = next((d for d in detections if d["id"] == target), None)
+        if match is None:
+            match = self.reacquire(frame, detections, target, stamp)
+            if match is not None:
+                target = match["id"]
         now = time.monotonic()
         if match is not None:
+            self.update_profile(frame, target, match, stamp)
             self.last_seen = (target, match, now)
             self.gauges = self.measure(target, match, frame.shape[1], frame.shape[0], stamp)
         elif self.last_seen is not None and self.last_seen[0] == target and now - self.last_seen[2] <= LOST_DELAY:
@@ -592,6 +608,54 @@ class App:
         self.draw_outline(frame, match, 3)
         self.draw_arrow(frame, match)
         return f"Target: ID {target}  |  {LABEL}  |  {match['distance']:.1f} m"
+
+    def histogram(self, frame, d):
+        x1, y1, x2, y2 = d["box"]
+        crop = frame[y1:y2 + 1, x1:x2 + 1]
+        mask = np.zeros(crop.shape[:2], dtype=np.uint8)
+        cv2.drawContours(mask, [d["contour"]], -1, 255, -1, offset=(-x1, -y1))
+        hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+        hist = cv2.calcHist([hsv], [0, 1], mask, HISTOGRAM_BINS, [0, 180, 0, 256])
+        return cv2.normalize(hist, None, 1, 0, cv2.NORM_L1)
+
+    def update_profile(self, frame, target, d, stamp):
+        hist = self.histogram(frame, d)
+        profile = self.profile
+        if profile is not None and profile["id"] == target:
+            hist = cv2.addWeighted(profile["hist"], 1 - HISTOGRAM_UPDATE, hist, HISTOGRAM_UPDATE, 0)
+        self.profile = {"id": target, "hist": hist, "box": d["box"], "stamp": stamp}
+
+    def reacquire(self, frame, detections, target, stamp):
+        profile = self.profile
+        if profile is None or profile["id"] != target:
+            return None
+        x1, y1, x2, y2 = profile["box"]
+        width = max(x2 - x1, 1)
+        center = ((x1 + x2) / 2, (y1 + y2) / 2)
+        radius = width * (REACQUIRE_RADIUS + REACQUIRE_GROWTH * max(stamp - profile["stamp"], 0))
+        best = None
+        for d in detections:
+            if d["id"] is None or d["id"] == target:
+                continue
+            if self.track_first_seen.get(d["id"], stamp) <= profile["stamp"]:
+                continue
+            bx1, by1, bx2, by2 = d["box"]
+            ratio = max(bx2 - bx1, 1) / width
+            if not 1 / SIZE_RATIO <= ratio <= SIZE_RATIO:
+                continue
+            offset = math.hypot((bx1 + bx2) / 2 - center[0], (by1 + by2) / 2 - center[1])
+            if offset > radius:
+                continue
+            color = cv2.compareHist(profile["hist"], self.histogram(frame, d), cv2.HISTCMP_BHATTACHARYYA)
+            if color > COLOR_THRESHOLD:
+                continue
+            score = color + offset / radius
+            if best is None or score < best[0]:
+                best = (score, d)
+        if best is None or self.target_id != target:
+            return None
+        self.target_id = best[1]["id"]
+        return best[1]
 
     def measure(self, target, d, frame_width, frame_height, stamp):
         x1, y1, x2, y2 = d["box"]

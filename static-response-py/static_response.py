@@ -743,11 +743,15 @@ class Assets:
             d = np.abs(g - gb)
             m = (d > max(18.0, float(np.median(d)) * 5)).astype(np.uint8)
             m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8))
-            n, _, st, _ = cv2.connectedComponentsWithStats(m)
+            n, lab, st, _ = cv2.connectedComponentsWithStats(cv2.dilate(m, np.ones((61, 61), np.uint8)))
             if n < 2:
                 continue
             i = 1 + int(np.argmax(st[1:, 4]))
-            x, y, w, h, _ = st[i]
+            ys, xs = np.nonzero((lab == i) & (m > 0))
+            if len(xs) == 0:
+                continue
+            x, y = int(xs.min()), int(ys.min())
+            w, h = int(xs.max()) - x + 1, int(ys.max()) - y + 1
             self.changes[name] = (rgb, (x / W, y / H, (x + w) / W, (y + h) / H))
 
     def _load_knife(self):
@@ -2386,9 +2390,10 @@ TV_SCREEN = (0.4135, 0.284, 0.5835, 0.514)
 NIGHTS = 5
 NIGHT_LEN = (330.0, 420.0)
 NIGHT_HOURS = 5
-CHANGES = ["W1", "D1", "C1", "B1", "S1", "S6", "S2", "S3", "S4", "S5"]
+CHANGES = ["W1", "D1", "C1", "B1", "S1", "S6", "S2", "S3", "S4", "S5", "H1", "T1", "K1", "U1", "R1"]
 CHANGES_BOLD = ["W1", "D1", "C1", "B1", "S1", "S6"]
 CHANGES_SUBTLE = ["S2", "S3", "S4", "S5"]
+CHANGES_CLOWN = ["H1", "T1", "K1", "U1", "R1"]
 FIRST_CHANGE = (35.0, 55.0)
 CHANGE_GAP = (30.0, 55.0)
 CHANGE_TIME = [45.0, 40.0, 34.0, 28.0, 22.0]
@@ -2444,9 +2449,9 @@ def pick_change(gl, hour):
     if hour <= 1:
         pool = CHANGES_BOLD
     elif hour == 2:
-        pool = CHANGES_BOLD + CHANGES_SUBTLE
+        pool = CHANGES_BOLD + CHANGES_SUBTLE + CHANGES_CLOWN
     else:
-        pool = CHANGES_SUBTLE + CHANGES_BOLD[:3]
+        pool = CHANGES_SUBTLE + CHANGES_BOLD[:3] + CHANGES_CLOWN
     avail = [c for c in pool if c in A.changes and c != gl.get("last_change")]
     if not avail:
         avail = [c for c in A.changes if c != gl.get("last_change")] or list(A.changes)

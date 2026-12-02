@@ -24,7 +24,8 @@ ACCENT = "#ff6600"
 DANGER = "#ff0000"
 
 ACCENT_BGR = (0, 102, 255)
-CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "camera_config.json")
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+CONFIG_FILE = os.path.join(APP_DIR, "camera_config.json")
 TARGET_CLASS = 7
 LABEL = "Car"
 VEHICLE_WIDTH = 1.8
@@ -328,7 +329,10 @@ class App:
         with self.model_lock:
             if self.model is None:
                 self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-                model = deeplabv3_mobilenet_v3_large(weights=DeepLabV3_MobileNet_V3_Large_Weights.DEFAULT)
+                weights = DeepLabV3_MobileNet_V3_Large_Weights.DEFAULT
+                model = deeplabv3_mobilenet_v3_large(weights=None, weights_backbone=None,
+                                                     num_classes=len(weights.meta["categories"]), aux_loss=True)
+                model.load_state_dict(weights.get_state_dict(progress=True, check_hash=True, model_dir=APP_DIR))
                 model.aux_classifier = None
                 self.model = model.to(self.device).eval()
             return self.model

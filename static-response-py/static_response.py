@@ -15,6 +15,7 @@ else:
     HERE = os.path.dirname(os.path.abspath(__file__))
 os.chdir(HERE)
 DEMO = False
+RELEASE = False
 IMG_DIR = "img"
 AUDIO_DIR = "audio"
 FONT_DIR = "fonts"
@@ -2619,9 +2620,16 @@ def play_night(n, show_help, start_hour=0, save=True):
 SAVE_FILE = "save.json"
 
 
+def save_path():
+    if getattr(sys, "frozen", False):
+        base = os.environ.get("APPDATA") or os.path.expanduser("~")
+        return os.path.join(base, "DarkGlass", SAVE_FILE)
+    return SAVE_FILE
+
+
 def read_save():
     try:
-        with open(SAVE_FILE) as f:
+        with open(save_path()) as f:
             d = json.load(f)
     except (OSError, ValueError):
         return None
@@ -2638,7 +2646,10 @@ def has_save():
 
 def write_save(night=1, part="clown", hour=0):
     try:
-        with open(SAVE_FILE, "w") as f:
+        path = save_path()
+        if os.path.dirname(path):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
             json.dump({"night": night, "part": part, "hour": hour}, f)
     except OSError:
         pass
@@ -2646,7 +2657,7 @@ def write_save(night=1, part="clown", hour=0):
 
 def clear_save():
     try:
-        os.remove(SAVE_FILE)
+        os.remove(save_path())
     except OSError:
         pass
 
@@ -2875,7 +2886,7 @@ def show_intro():
         Text("CONTAINS LOUD SOUNDS AND SUDDEN FRIGHTENING IMAGES", "warn"),
         main_row,
         exit_row(),
-        Row(picks, glitch=False),
+    ] + ([] if RELEASE else [Row(picks, glitch=False)]) + [
         CornerButton("RESET SAVE", ask_reset),
     ])
 

@@ -694,6 +694,7 @@ class Assets:
         self.eye = css_filter(read_rgb("eye.jpg"), ("gray", 1), ("contrast", 1.2), ("bright", 0.9))
         self.flash = [css_filter(read_rgb("character.jpg"), ("contrast", 1.2), ("bright", 0.95))]
         self.hand = Clip("hand.mp4")
+        self.eye_clip = Clip("eye.mp4") if os.path.exists(os.path.join(IMG_DIR, "eye.mp4")) else None
         self.peek = {"flash": (css_filter(read_rgb("family.jpg"), ("gray", 1), ("bright", 0.95), ("contrast", 1.4)), 0.9, 1.05),
                      "p3": (css_filter(read_rgb("story_end.jpg"), ("gray", 1), ("bright", 0.95), ("contrast", 1.2)), 1.0, 1.0)}
         self.narr = [load_sound("story1.wav"), load_sound("story2.wav")]
@@ -717,7 +718,7 @@ class Assets:
         if os.path.exists(os.path.join(IMG_DIR, "tv_wrong.mp4")):
             names.append("tv_wrong")
         self.glass = {k: Clip(f"{k}.mp4") for k in names}
-        self.clips = [self.intro, self.scare, self.walker, self.turn, self.hand] + list(self.glass.values())
+        self.clips = [self.intro, self.scare, self.walker, self.turn, self.hand] + ([self.eye_clip] if self.eye_clip else []) + list(self.glass.values())
 
     def _load_chant(self):
         snd = load_sound("one_two_three.wav")
@@ -1142,12 +1143,14 @@ class Eye:
             fade = 1 - (1 - clamp(t / 1.2, 0, 1)) ** 2
             tx, ty = keyframes(DART, (t % 5) / 5)
             sy = 1.0
-            if t > 1.4:
+            if getattr(A, "eye_clip", None) is None and t > 1.4:
                 sy = keyframes([(0, 1.0), (0.9, 1.0), (0.94, 0.03), (1.0, 1.0)], ((t - 1.4) % 4.6) / 4.6)[0]
             iw, ih = int(w * 1.06), int(h * 1.06)
             ox = (w - iw) / 2 + tx * w * 1.06
             oy = (h - ih) / 2 + ty * h * 1.06
-            img = cv2.resize(A.eye, (iw, ih), interpolation=cv2.INTER_AREA)
+            ec = getattr(A, "eye_clip", None)
+            src = ec.rgb(t % ec.duration) if ec is not None and ec.ready and ec.duration > 0 else A.eye
+            img = cv2.resize(src, (iw, ih), interpolation=cv2.INTER_AREA)
             canvas = np.zeros((h, w, 3), np.uint8)
             x0, y0 = int(round(ox)), int(round(oy))
             sx0, sy0 = max(0, -x0), max(0, -y0)
@@ -1670,7 +1673,7 @@ class Renderer:
         f = font("display", px)
         pt = clamp(0.03 * W, 10, 28)
         pl_ = clamp(0.04 * W, 14, 40)
-        hour = min(NIGHT_HOURS - 1, int(gl["t"] / gl["hour_len"]))
+        hour = min(NIGHT_HOURS - 1, gl.get("hour_base", 0) + int(gl["t"] / gl["hour_len"]))
         img, pad = text_image("display", px, f"{12 if hour == 0 else hour}:00 AM", PHOSPHOR, 0.06, ("shadow", (6,)))
         c.blit(img, (int(pl_ - pad), int(pt - pad)))
         if gl.get("demo"):
@@ -1748,7 +1751,7 @@ class Renderer:
     def draw_hand(self, c):
         if not S.hand or not S.hand_player:
             return
-        h = self.H * 0.96
+        h = self.H * HAND_SCALE
         w = h * 540 / 960
         draw_screen_video(c, S.hand_player, ((self.W - w) / 2, (self.H - h) / 2, w, h), inner=0.65)
 
@@ -1940,7 +1943,7 @@ QUESTIONS = [
     ("Did you ever say goodbye to your friend?", "He's still waiting for you to say it."),
     ("Do you think your friend is still waiting for you?", "Think again."),
 ]
-NO_REPLY_MS = 3500
+NO_REPLY_MS = 5000
 
 
 def wait_answer(row):
@@ -2028,6 +2031,7 @@ def wait_done(row):
 
 
 HAND_HIT = 0.5
+HAND_SCALE = 1.4
 
 
 def hand_start():
@@ -2215,7 +2219,7 @@ def hide_walker():
     stop_run_steps()
 
 
-RLGL_WALK = 30.0
+RLGL_WALK = 20.0
 WALK_RATE = 1.5
 WALK_STEP = 0.65
 WALK_TIME = 4.0 / WALK_RATE
@@ -2246,11 +2250,12 @@ CHANT_RATES = [1.0]
 BACK_TIME = (3.0, 15.0)
 
 
-def start_chant():
+def play_chant():
     if not A.chant:
-        return None, rand(*BACK_TIME)
+        return 0.0
     r, snd = min(A.chant, key=lambda c: abs(c[0] - 1.0))
-    return play(snd), max(snd.get_length(), rand(*BACK_TIME))
+    play(snd)
+    return snd.get_length()
 TURN = dict(backStart=0.1, backEnd=5.0, turnStart=5.2, front=7.5, frontStart=8.0, frontEnd=13.8, revStart=14.1, revEnd=15.35)
 TURN_RATE = 3.2
 
@@ -2271,7 +2276,7 @@ def stage_clown_game():
     S.holding = False
     phase = "back"
     progress = 0.0
-    chant, timer = start_chant()
+    chant, timer = None, rand(*BACK_TIME)
     watch_t = 0.0
     step_t = 0.0
     last = now_ms()
@@ -2376,7 +2381,8 @@ def stage_clown(intro=True):
     if intro:
         show_panel([Text("ONE, TWO, THREE, CLOWN", "h2"),
                     Text("He wants to play. Walk to him while his back is turned. When he turns around, do not move.", color=DIM)])
-        yield 4500
+        length = play_chant()
+        yield max(4500, int(length * 1000) + 400)
         hide_panel()
     while True:
         ok = yield from stage_clown_game()
@@ -2388,18 +2394,17 @@ def stage_clown(intro=True):
 
 TURN_TIME = 800
 TV_SCREEN = (0.4135, 0.284, 0.5835, 0.514)
-NIGHTS = 5
-NIGHT_LEN = (330.0, 420.0)
-NIGHT_HOURS = 5
+HOUR_LEN = (360.0, 420.0)
+NIGHT_HOURS = 7
 CHANGES = ["W1", "D1", "C1", "B1", "S1", "S6", "S2", "S3", "S4", "S5", "H1", "T1", "K1", "U1", "R1", "N1", "L1", "X1"]
 CHANGES_BOLD = ["W1", "D1", "C1", "B1", "S1", "S6"]
 CHANGES_SUBTLE = ["S2", "S3", "S4", "S5"]
 CHANGES_CLOWN = ["H1", "T1", "K1", "U1", "R1", "N1", "L1", "X1"]
 FIRST_CHANGE = (35.0, 55.0)
 CHANGE_GAP = (30.0, 55.0)
-CHANGE_TIME = [45.0, 40.0, 34.0, 28.0, 22.0]
+CHANGE_TIME = [45.0, 40.0, 36.0, 32.0, 28.0, 25.0, 22.0]
 MISS_PENALTY = 6.0
-ROOM_TIME_CLOWN = 3.0
+ROOM_TIME_CLOWN = 2.0
 ROOM_TIME = (7.0, 10.0)
 CLICK_MARGIN = 0.03
 VANISH_MS = 200
@@ -2439,7 +2444,7 @@ def glass_click(pos):
             gl["room_deadline"] = None
             gl["fixed"] += 1
             gl["flicker_until"] = now_ms() + 280
-            gl["next_change"] = gl["t"] + rand(*CHANGE_GAP) * gl.get("gap_k", 1.0)
+            gl["next_change"] = gl["t"] + rand(*CHANGE_GAP)
             tv_click()
             return
         gl["deadline"] -= MISS_PENALTY
@@ -2498,16 +2503,13 @@ def glass_mix(gl):
         voice.gain.toward(TV_VOICE_GAIN if gl["tv"] else TV_VOICE_GAIN_BACK, 0.15)
 
 
-def glass_night(n, demo=False, start_hour=0, on_hour=None):
+def glass_night(hour, demo=False):
     gl = S.glass
-    night_len = DEMO_ROOM_LEN if demo else rand(*NIGHT_LEN)
-    k = night_len / 660.0
-    hour_len = night_len / NIGHT_HOURS
-    t0 = start_hour * hour_len
-    gl.update(night=n, t=t0, hour_len=hour_len, tv=True, static_until=0, trans_until=0,
+    seg_len = DEMO_ROOM_LEN if demo else rand(*HOUR_LEN)
+    hour_len = DEMO_ROOM_LEN / 5 if demo else seg_len
+    gl.update(hour_base=hour, t=0.0, hour_len=hour_len, tv=True, static_until=0, trans_until=0,
               flicker_until=0, miss_until=0, vanish_until=0, change=None, deadline=0.0, penalty=0.0, fixed=0, last_change=None,
-              next_change=t0 + rand(*FIRST_CHANGE) * k, gap_k=k, mode="night", demo=demo)
-    last_hour = start_hour
+              next_change=rand(*FIRST_CHANGE), mode="night", demo=demo)
     gl["tv_name"] = None
     glass_set_tv_clip(gl, "tv_empty" if demo or not A.tv_shows else "tv_show")
     gl["music"] = Voice(A.music_box, 0.0, loops=-1)
@@ -2519,13 +2521,8 @@ def glass_night(n, demo=False, start_hour=0, on_hour=None):
         dt = min(0.05, (now - last) / 1000)
         last = now
         gl["t"] += dt
-        hour = min(NIGHT_HOURS - 1, int(gl["t"] / gl["hour_len"]))
-        if hour > last_hour:
-            last_hour = hour
-            if on_hour:
-                on_hour(hour)
         if not demo and A.changes:
-            if gl["change"] is None and gl["t"] >= gl["next_change"] and gl["t"] < night_len - 20:
+            if gl["change"] is None and gl["t"] >= gl["next_change"] and gl["t"] < seg_len - 20:
                 if not gl["tv"] or now < gl.get("trans_until", 0):
                     break
                 ch = pick_change(gl, hour)
@@ -2533,7 +2530,7 @@ def glass_night(n, demo=False, start_hour=0, on_hour=None):
                     gl["change"] = ch
                     gl["room_deadline"] = None
                     gl["last_change"] = ch
-                    gl["deadline"] = gl["t"] + CHANGE_TIME[hour] * (1 - 0.05 * (n - 1)) - gl["penalty"]
+                    gl["deadline"] = gl["t"] + CHANGE_TIME[min(hour, len(CHANGE_TIME) - 1)] - gl["penalty"]
                     gl["penalty"] = 0.0
                     gl["vanish_until"] = now + VANISH_MS
             elif gl["change"] is not None and gl["t"] >= gl["deadline"]:
@@ -2547,7 +2544,7 @@ def glass_night(n, demo=False, start_hour=0, on_hour=None):
         if gl.get("tv_voice") and not gl["tv_voice"].alive():
             gl["tv_voice"] = None
             glass_mix(gl)
-        if gl["t"] >= night_len:
+        if gl["t"] >= seg_len:
             gl["change"] = None
             if gl.get("tv_voice"):
                 gl["tv_voice"].fade_out(0.2, 1.0)
@@ -2565,7 +2562,7 @@ def glass_night(n, demo=False, start_hour=0, on_hour=None):
 
 def glass_setup():
     S.glass = dict(mode="intro", tv=True, tv_player=Player(A.glass.get("tv_show1", A.glass["tv_empty"]), loop=True),
-                   music=None, night=1, t=0.0, hour_len=NIGHT_LEN[1] / NIGHT_HOURS, static_until=0, tv_name=None, change=None)
+                   music=None, hour_base=0, t=0.0, hour_len=HOUR_LEN[1], static_until=0, tv_name=None, change=None)
 
 
 def glass_teardown():
@@ -2581,38 +2578,34 @@ def hour_label(h):
     return f"{12 if h == 0 else h}:00 AM"
 
 
-def play_night(n, show_help, start_hour=0, save=True):
+def play_hour(h, show_help, save=True):
     glass_setup()
-    st = {"hour": start_hour}
-
-    def on_hour(h):
-        st["hour"] = h
-        if save:
-            write_save(n, "night", h)
     if show_help:
         show_panel([Text("DON'T LEAVE YOUR ROOM", "h2"),
                     Text("Mom said: do not leave your room until morning. Watch the TV. When the clown on the TV disappears for a moment, "
                          "something in the room behind you has changed. Press SPACE to turn around, click on what changed to put it back, "
-                         "and turn back to the TV. Do not stay in the room. Survive until 5 AM.", color=DIM)])
+                         "and turn back to the TV. Do not stay in the room. Survive until 7 AM.", color=DIM)])
         yield 7000
         hide_panel()
     while True:
         S.glass["mode"] = "intro"
-        show_panel([Text(hour_label(st["hour"]), "h2")])
+        show_panel([Text(hour_label(h), "h2")])
         yield 2200
         hide_panel()
-        ok = yield from glass_night(n, start_hour=st["hour"], on_hour=on_hour)
+        ok = yield from glass_night(h)
         if ok:
             break
         AU.stop_drone()
         yield 250
         yield from jumpscare()
         AU.start_drone()
+    last = h >= NIGHT_HOURS - 1
     if save:
-        write_save(n + 1, "clown", 0) if n < NIGHTS else write_save(n, "story", 0)
-    show_panel([Text("5:00 AM", "h2")])
-    yield 2400
-    hide_panel()
+        write_save("story", 0) if last else write_save("clown", h + 1)
+    if last:
+        show_panel([Text(hour_label(NIGHT_HOURS), "h2")])
+        yield 2400
+        hide_panel()
     glass_teardown()
     return True
 
@@ -2633,9 +2626,8 @@ def read_save():
             d = json.load(f)
     except (OSError, ValueError):
         return None
-    if not isinstance(d, dict) or d.get("part") not in ("clown", "night", "story"):
+    if not isinstance(d, dict) or d.get("part") not in ("clown", "hour", "story"):
         return None
-    d["night"] = int(clamp(int(d.get("night", 1)), 1, NIGHTS))
     d["hour"] = int(clamp(int(d.get("hour", 0)), 0, NIGHT_HOURS - 1))
     return d
 
@@ -2644,13 +2636,13 @@ def has_save():
     return read_save() is not None
 
 
-def write_save(night=1, part="clown", hour=0):
+def write_save(part="clown", hour=0):
     try:
         path = save_path()
         if os.path.dirname(path):
             os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w") as f:
-            json.dump({"night": night, "part": part, "hour": hour}, f)
+            json.dump({"part": part, "hour": hour}, f)
     except OSError:
         pass
 
@@ -2662,14 +2654,6 @@ def clear_save():
         pass
 
 
-def save_checkpoint():
-    write_save(1, "clown", 0)
-    show_panel([Text("PROGRESS SAVED", "h2")])
-    yield 1800
-    hide_panel()
-    return True
-
-
 def titled(title, gen_fn):
     def run():
         show_panel([Text(title, "h2")])
@@ -2679,42 +2663,43 @@ def titled(title, gen_fn):
     return run
 
 
-def clown_round(n):
+def clown_before(h):
     def run():
         ok = yield from stage_clown()
-        write_save(n, "night", 0)
+        write_save("hour", h)
+        show_panel([Text("PROGRESS SAVED", "h2")])
+        yield 1800
+        hide_panel()
         return ok
     return run
 
 
-def night_segments(first, part="clown", hour=0):
+def night_segments(first=0, part="clown"):
     segs = []
-    for n in range(first, NIGHTS + 1):
-        if not (n == first and part == "night"):
-            segs.append(("CLOWN GAME", clown_round(n)))
-        h = hour if n == first and part == "night" else 0
-        segs.append((f"NIGHT {n}", (lambda n=n, h=h: play_night(n, n == 1 and h == 0, h))))
+    for h in range(first, NIGHT_HOURS):
+        if not (h == first and part == "hour"):
+            segs.append(("CLOWN GAME", clown_before(h)))
+        segs.append((hour_label(h), (lambda h=h: play_hour(h, h == 0))))
     segs.append(("STORY", stage_story))
     return segs
 
 
 def build_segments():
     return [("QUESTIONS", titled("QUESTIONS", stage_questions)),
-            ("ACTIONS", titled("ACTIONS", stage_actions)),
-            ("SAVE", save_checkpoint)] + night_segments(1)
+            ("ACTIONS", titled("ACTIONS", stage_actions))] + night_segments(0)
 
 
 def continue_segments():
     d = read_save()
     if d is None:
-        return night_segments(1)
+        return night_segments(0)
     if d["part"] == "story":
         return [("STORY", stage_story)]
-    return night_segments(d["night"], d["part"], d["hour"])
+    return night_segments(d["hour"], d["part"])
 
 
 SEGMENTS = build_segments()
-DEV_PICKS = ["QUESTIONS", "ACTIONS", "CLOWN GAME", "NIGHT 1", "NIGHT 2", "NIGHT 3", "NIGHT 4", "NIGHT 5", "STORY", "JUMPSCARE"]
+DEV_PICKS = ["QUESTIONS", "ACTIONS", "CLOWN GAME", "NIGHT", "STORY", "JUMPSCARE"]
 
 
 def test_jumpscare():
@@ -2767,12 +2752,13 @@ def test_segment(label):
     if label == "JUMPSCARE":
         RUN.start(begin([(label, test_jumpscare)], show_intro))
         return
-    seg = next(sg for sg in SEGMENTS if sg[0] == label)
+    if label == "NIGHT":
+        RUN.start(begin([(hour_label(h), (lambda h=h: play_hour(h, h == 0, save=False))) for h in range(NIGHT_HOURS)], show_intro))
+        return
     if label == "CLOWN GAME":
         seg = (label, stage_clown)
-    elif label.startswith("NIGHT "):
-        k = int(label.split()[1])
-        seg = (label, lambda: play_night(k, k == 1, 0, save=False))
+    else:
+        seg = next(sg for sg in SEGMENTS if sg[0] == label)
     RUN.start(begin([seg], show_intro))
 
 
@@ -2801,7 +2787,7 @@ def demo_room(show_help):
                          "In the full game, things in the room change during the night, and you must click on them to put them back.", color=DIM)])
         yield 7000
         hide_panel()
-    yield from glass_night(1, demo=True)
+    yield from glass_night(0, demo=True)
     glass_teardown()
     return True
 

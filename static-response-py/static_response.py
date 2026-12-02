@@ -1935,7 +1935,7 @@ QUESTIONS = [
     ("Did you ever say goodbye to your friend?", "He's still waiting for you to say it."),
     ("Do you think your friend is still waiting for you?", "Think again."),
 ]
-NO_REPLY_MS = 2200
+NO_REPLY_MS = 3500
 
 
 def wait_answer(row):
@@ -1966,18 +1966,17 @@ def wait_answer(row):
 def ask_question(text, no_reply=None):
     q = Text("", "h2", eff=SHADOW)
     row = Row([Button("YES"), Button("NO")], hidden=True)
-    reply = Text("", "story", color=BLOOD, eff=SHADOW)
-    show_panel([Eye(), q, row, reply])
+    show_panel([Eye(), q, row])
     yield from type_text(q, text)
     row.hidden = False
     v = yield from wait_answer(row)
     if v is False and no_reply:
         yield 350
-        P.glitch = (0.0, 3, 45, now_ms() + 220)
-        R.shake_boost = 3
-        S.shake_until = now_ms() + 220
-        buzz_soft()
-        reply.text = no_reply
+        hide_panel()
+        yield 600
+        reply = Text("", "h2", eff=SHADOW)
+        show_panel([Eye(), reply])
+        yield from type_text(reply, no_reply)
         yield NO_REPLY_MS
     return v
 

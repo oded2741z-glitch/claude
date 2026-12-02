@@ -29,8 +29,9 @@ CONFIG_FILE = os.path.join(APP_DIR, "camera_config.json")
 TARGET_CLASS = 7
 LABEL = "Car"
 VEHICLE_WIDTH = 1.8
-INPUT_SIZE = 520
-CONFIDENCE = 0.5
+DEFAULT_INPUT_SIZE = 768
+DEFAULT_THRESHOLD = 0.3
+DEFAULT_SMOOTHING = 0.5
 MIN_AREA = 0.0005
 MEAN = (0.485, 0.456, 0.406)
 STD = (0.229, 0.224, 0.225)
@@ -53,6 +54,12 @@ INTRINSIC_FIELDS = [
     ("k3", "k3", False),
     ("width", "Width (px)", True),
     ("height", "Height (px)", True),
+]
+
+DETECTION_FIELDS = [
+    ("input_size", "Input Size (px)", DEFAULT_INPUT_SIZE, 128, 2048),
+    ("threshold", "Threshold", DEFAULT_THRESHOLD, 0.05, 0.95),
+    ("smoothing", "Smoothing", DEFAULT_SMOOTHING, 0.0, 0.95),
 ]
 
 TRACK_ACTIVATION = 0.6
@@ -82,6 +89,7 @@ class App:
         self.target_id = None
         self.last_seen = None
         self.motion = None
+        self.track_distances = {}
         self.gauges = (None, None)
         self.shown_gauges = None
         self.fov = DEFAULT_FOV
@@ -215,6 +223,8 @@ class App:
         camera = {"use_intrinsics": False}
         for key, _, _ in INTRINSIC_FIELDS:
             camera[key] = None
+        for key, _, default, _, _ in DETECTION_FIELDS:
+            camera[key] = default
         try:
             with open(CONFIG_FILE) as file:
                 saved = json.load(file)
@@ -227,6 +237,11 @@ class App:
                 not isinstance(camera[key], (int, float)) or (key in ("fx", "fy", "width", "height") and camera[key] <= 0)
                 for key, _, required in INTRINSIC_FIELDS if required):
             camera["use_intrinsics"] = False
+        for key, _, default, low, high in DETECTION_FIELDS:
+            value = camera[key]
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+                camera[key] = default
+        camera["input_size"] = int(camera["input_size"])
         return camera
 
     def update_fov_state(self):
@@ -252,15 +267,18 @@ class App:
                        highlightthickness=0, bd=0, font=("Segoe UI", 10),
                        cursor="hand2").grid(row=0, column=0, columnspan=4, sticky="w", padx=12, pady=(12, 8))
 
-        sections = [("Camera Matrix", 0, 4), ("Distortion", 4, 9), ("Calibration Resolution", 9, 11)]
+        sections = [("Camera Matrix", INTRINSIC_FIELDS[0:4]),
+                    ("Distortion", INTRINSIC_FIELDS[4:9]),
+                    ("Calibration Resolution", INTRINSIC_FIELDS[9:11]),
+                    ("Detection", [(key, label, True) for key, label, _, _, _ in DETECTION_FIELDS])]
         variables = {}
         row = 1
-        for title, first, last in sections:
+        for title, fields in sections:
             tk.Label(body, text=title, bg=PANEL, fg=ACCENT,
                      font=("Segoe UI", 10, "bold")).grid(row=row, column=0, columnspan=4,
                                                          sticky="w", padx=12, pady=(8, 4))
             row += 1
-            for index, (key, label, _) in enumerate(INTRINSIC_FIELDS[first:last]):
+            for index, (key, label, _) in enumerate(fields):
                 column = (index % 2) * 2
                 if index and index % 2 == 0:
                     row += 1
@@ -309,6 +327,21 @@ class App:
                 if camera[key] <= 0:
                     message.configure(text=f"Must be positive: {key}")
                     return
+        for key, label, _, low, high in DETECTION_FIELDS:
+            text = variables[key].get().strip()
+            if not text:
+                message.configure(text=f"Missing value: {label}")
+                return
+            try:
+                value = float(text)
+            except ValueError:
+                message.configure(text=f"Invalid number: {label}")
+                return
+            if not low <= value <= high:
+                message.configure(text=f"{label} must be {low:g} to {high:g}")
+                return
+            camera[key] = value
+        camera["input_size"] = int(round(camera["input_size"]))
         try:
             with open(CONFIG_FILE, "w") as file:
                 json.dump(camera, file, indent=2)
@@ -360,6 +393,7 @@ class App:
         self.stop_event.clear()
         self.target_id = None
         self.motion = None
+        self.track_distances = {}
         self.gauges = (None, None)
         with self.frame_lock:
             self.detections = []
@@ -431,13 +465,20 @@ class App:
                                    frame_rate=fps if 1 <= fps <= 240 else 30,
                                    track_activation_threshold=TRACK_ACTIVATION,
                                    minimum_consecutive_frames=1)
+        previous = None
         while not self.stop_event.is_set():
             ok, frame = capture.read()
             if not ok:
                 break
             stamp = capture.get(cv2.CAP_PROP_POS_MSEC) / 1000 if is_file else time.monotonic()
-            probability = self.segment(model, frame)
-            detections = self.collect(probability, tracker, stamp, frame.shape[1], frame.shape[0])
+            settings = self.camera
+            smoothing = settings["smoothing"]
+            probability = self.segment(model, frame, settings["input_size"])
+            if smoothing > 0 and previous is not None:
+                probability = cv2.addWeighted(previous, smoothing, probability, 1 - smoothing, 0)
+            previous = probability
+            detections = self.collect(probability, tracker, stamp, frame.shape[1], frame.shape[0],
+                                      settings["threshold"], smoothing)
             info = self.draw(frame, detections, stamp)
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             with self.frame_lock:
@@ -448,9 +489,9 @@ class App:
         self.status = f"{name}  |  Stopped" if self.stop_event.is_set() else f"{name}  |  Finished"
 
     @torch.inference_mode()
-    def segment(self, model, frame):
+    def segment(self, model, frame, input_size):
         height, width = frame.shape[:2]
-        scale = INPUT_SIZE / min(height, width)
+        scale = input_size / min(height, width)
         size = (max(int(round(width * scale)), 1), max(int(round(height * scale)), 1))
         rgb = cv2.cvtColor(cv2.resize(frame, size, interpolation=cv2.INTER_LINEAR), cv2.COLOR_BGR2RGB)
         tensor = torch.from_numpy(rgb).to(self.device).permute(2, 0, 1).float().div(255)
@@ -462,8 +503,8 @@ class App:
         probability = F.interpolate(probability, size=(height, width), mode="bilinear", align_corners=False)
         return probability[0, 0].cpu().numpy()
 
-    def collect(self, probability, tracker, stamp, frame_width, frame_height):
-        mask = (probability > CONFIDENCE).astype(np.uint8)
+    def collect(self, probability, tracker, stamp, frame_width, frame_height, threshold, smoothing):
+        mask = (probability > threshold).astype(np.uint8)
         contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         min_area = MIN_AREA * frame_width * frame_height
         shapes = []
@@ -487,12 +528,19 @@ class App:
             return detections
         for index, track_id in zip(tracked.data["index"], tracked.tracker_id):
             contour, area, box, _ = shapes[int(index)]
+            track_id = int(track_id) if track_id >= 0 else None
+            distance = self.estimate_distance(box, frame_width, frame_height)
+            if track_id is not None:
+                last = self.track_distances.get(track_id)
+                if last is not None and 0 < stamp - last[1] <= LOST_DELAY:
+                    distance = last[0] + (1 - smoothing) * (distance - last[0])
+                self.track_distances[track_id] = (distance, stamp)
             detections.append({
-                "id": int(track_id) if track_id >= 0 else None,
+                "id": track_id,
                 "box": box,
                 "contour": contour,
                 "area": area,
-                "distance": self.estimate_distance(box, frame_width, frame_height),
+                "distance": distance,
             })
         return detections
 

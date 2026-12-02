@@ -32,6 +32,9 @@ VEHICLE_WIDTH = 1.8
 DEFAULT_INPUT_SIZE = 768
 DEFAULT_THRESHOLD = 0.3
 DEFAULT_SMOOTHING = 0.5
+BASE_INPUT_SIZE = 520
+BASE_THRESHOLD = 0.5
+BASE_SMOOTHING = 0.0
 MIN_AREA = 0.0005
 MEAN = (0.485, 0.456, 0.406)
 STD = (0.229, 0.224, 0.225)
@@ -220,7 +223,7 @@ class App:
             pass
 
     def load_config(self):
-        camera = {"use_intrinsics": False}
+        camera = {"use_intrinsics": False, "use_detection": True}
         for key, _, _ in INTRINSIC_FIELDS:
             camera[key] = None
         for key, _, default, _, _ in DETECTION_FIELDS:
@@ -237,6 +240,8 @@ class App:
                 not isinstance(camera[key], (int, float)) or (key in ("fx", "fy", "width", "height") and camera[key] <= 0)
                 for key, _, required in INTRINSIC_FIELDS if required):
             camera["use_intrinsics"] = False
+        if not isinstance(camera["use_detection"], bool):
+            camera["use_detection"] = True
         for key, _, default, low, high in DETECTION_FIELDS:
             value = camera[key]
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
@@ -273,11 +278,20 @@ class App:
                     ("Detection", [(key, label, True) for key, label, _, _, _ in DETECTION_FIELDS])]
         variables = {}
         row = 1
+        detection_var = tk.BooleanVar(value=self.camera["use_detection"])
         for title, fields in sections:
             tk.Label(body, text=title, bg=PANEL, fg=ACCENT,
                      font=("Segoe UI", 10, "bold")).grid(row=row, column=0, columnspan=4,
                                                          sticky="w", padx=12, pady=(8, 4))
             row += 1
+            if title == "Detection":
+                tk.Checkbutton(body, text="Use Detection Settings", variable=detection_var,
+                               bg=PANEL, fg=TEXT, selectcolor=BUTTON,
+                               activebackground=PANEL, activeforeground=ACCENT,
+                               highlightthickness=0, bd=0, font=("Segoe UI", 10),
+                               cursor="hand2").grid(row=row, column=0, columnspan=4, sticky="w",
+                                                    padx=12, pady=(0, 4))
+                row += 1
             for index, (key, label, _) in enumerate(fields):
                 column = (index % 2) * 2
                 if index and index % 2 == 0:
@@ -301,14 +315,15 @@ class App:
         buttons.grid(row=row, column=0, columnspan=4, sticky="e", padx=12, pady=12)
         self.make_button(buttons, "Cancel", window.destroy).pack(side=tk.RIGHT, padx=(4, 0))
         self.make_button(buttons, "Save",
-                         lambda: self.save_config(window, use_var, variables, message)).pack(side=tk.RIGHT)
+                         lambda: self.save_config(window, use_var, detection_var, variables,
+                                                  message)).pack(side=tk.RIGHT)
 
         window.update_idletasks()
         self.dark_title_bar(window)
         window.grab_set()
 
-    def save_config(self, window, use_var, variables, message):
-        camera = {"use_intrinsics": use_var.get()}
+    def save_config(self, window, use_var, detection_var, variables, message):
+        camera = {"use_intrinsics": use_var.get(), "use_detection": detection_var.get()}
         for key, label, required in INTRINSIC_FIELDS:
             text = variables[key].get().strip()
             if not text:
@@ -329,16 +344,20 @@ class App:
                     return
         for key, label, _, low, high in DETECTION_FIELDS:
             text = variables[key].get().strip()
-            if not text:
-                message.configure(text=f"Missing value: {label}")
-                return
             try:
                 value = float(text)
             except ValueError:
-                message.configure(text=f"Invalid number: {label}")
-                return
-            if not low <= value <= high:
-                message.configure(text=f"{label} must be {low:g} to {high:g}")
+                value = None
+            if value is None or not low <= value <= high:
+                if not camera["use_detection"]:
+                    camera[key] = self.camera[key]
+                    continue
+                if not text:
+                    message.configure(text=f"Missing value: {label}")
+                elif value is None:
+                    message.configure(text=f"Invalid number: {label}")
+                else:
+                    message.configure(text=f"{label} must be {low:g} to {high:g}")
                 return
             camera[key] = value
         camera["input_size"] = int(round(camera["input_size"]))
@@ -471,14 +490,13 @@ class App:
             if not ok:
                 break
             stamp = capture.get(cv2.CAP_PROP_POS_MSEC) / 1000 if is_file else time.monotonic()
-            settings = self.camera
-            smoothing = settings["smoothing"]
-            probability = self.segment(model, frame, settings["input_size"])
+            input_size, threshold, smoothing = self.detection_settings()
+            probability = self.segment(model, frame, input_size)
             if smoothing > 0 and previous is not None:
                 probability = cv2.addWeighted(previous, smoothing, probability, 1 - smoothing, 0)
             previous = probability
             detections = self.collect(probability, tracker, stamp, frame.shape[1], frame.shape[0],
-                                      settings["threshold"], smoothing)
+                                      threshold, smoothing)
             info = self.draw(frame, detections, stamp)
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             with self.frame_lock:
@@ -487,6 +505,12 @@ class App:
             self.status = f"{name}  |  Found: {len(detections)}  |  {info}"
         capture.release()
         self.status = f"{name}  |  Stopped" if self.stop_event.is_set() else f"{name}  |  Finished"
+
+    def detection_settings(self):
+        camera = self.camera
+        if camera["use_detection"]:
+            return camera["input_size"], camera["threshold"], camera["smoothing"]
+        return BASE_INPUT_SIZE, BASE_THRESHOLD, BASE_SMOOTHING
 
     @torch.inference_mode()
     def segment(self, model, frame, input_size):

@@ -2398,6 +2398,8 @@ FIRST_CHANGE = (35.0, 55.0)
 CHANGE_GAP = (30.0, 55.0)
 CHANGE_TIME = [45.0, 40.0, 34.0, 28.0, 22.0]
 MISS_PENALTY = 6.0
+ROOM_TIME_CLOWN = 3.0
+ROOM_TIME = (7.0, 10.0)
 CLICK_MARGIN = 0.03
 VANISH_MS = 200
 TV_VOICE_GAIN = 1.0
@@ -2433,6 +2435,7 @@ def glass_click(pos):
         x0, y0, x1, y1 = change_rect(ch)
         if x0 <= pos[0] <= x1 and y0 <= pos[1] <= y1:
             gl["change"] = None
+            gl["room_deadline"] = None
             gl["fixed"] += 1
             gl["flicker_until"] = now_ms() + 280
             gl["next_change"] = gl["t"] + rand(*CHANGE_GAP) * gl.get("gap_k", 1.0)
@@ -2527,11 +2530,16 @@ def glass_night(n, demo=False, start_hour=0, on_hour=None):
                 ch = pick_change(gl, hour)
                 if ch:
                     gl["change"] = ch
+                    gl["room_deadline"] = None
                     gl["last_change"] = ch
                     gl["deadline"] = gl["t"] + CHANGE_TIME[hour] * (1 - 0.05 * (n - 1)) - gl["penalty"]
                     gl["penalty"] = 0.0
                     gl["vanish_until"] = now + VANISH_MS
             elif gl["change"] is not None and gl["t"] >= gl["deadline"]:
+                break
+            if gl["change"] is not None and not gl["tv"] and now >= gl.get("trans_until", 0) and gl.get("room_deadline") is None:
+                gl["room_deadline"] = gl["t"] + (ROOM_TIME_CLOWN if gl["change"] in CHANGES_CLOWN else rand(*ROOM_TIME))
+            if gl["change"] is not None and gl.get("room_deadline") is not None and gl["t"] >= gl["room_deadline"]:
                 break
         if not demo and A.tv_shows:
             glass_set_tv_clip(gl, "tv_show")

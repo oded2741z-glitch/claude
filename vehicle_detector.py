@@ -8,6 +8,7 @@ from tkinter import filedialog
 import cv2
 import numpy as np
 from PIL import Image, ImageTk
+from trackers import ByteTrackTracker
 
 BG_BAR = "#121212"
 BG_PANEL = "#1e1e1e"
@@ -20,6 +21,8 @@ DANGER = "#ff0000"
 TARGET_CLASSES = {"car": "Car", "truck": "Truck"}
 BOX_COLORS = {"car": (255, 102, 0), "truck": (255, 255, 255)}
 THRESHOLD = 0.5
+LOST_GRACE_SECONDS = 1.0
+TRACK_MEMORY_SECONDS = 10.0
 
 
 class VehicleDetectorApp:
@@ -38,6 +41,9 @@ class VehicleDetectorApp:
         self.worker = None
         self.frames = queue.Queue(maxsize=2)
         self.photo = None
+        self.view = None
+        self.last_tracks = []
+        self.locked_id = None
 
         self._build_ui()
         self.root.update_idletasks()
@@ -90,6 +96,8 @@ class VehicleDetectorApp:
         self.start_btn.pack(side="left", padx=4)
         self.stop_btn = self._button(toolbar, "Stop", self.stop)
         self.stop_btn.pack(side="left", padx=4)
+        self.unlock_btn = self._button(toolbar, "Unlock", self.unlock)
+        self.unlock_btn.pack(side="left", padx=4)
         self._button(toolbar, "Quit", self.quit, fg=DANGER).pack(side="right", padx=4)
 
         self.canvas = tk.Canvas(
@@ -97,6 +105,7 @@ class VehicleDetectorApp:
         )
         self.canvas.pack(side="top", fill="both", expand=True, padx=8)
         self.canvas.bind("<Configure>", lambda e: self._draw_prompt() if self.photo is None else None)
+        self.canvas.bind("<Button-1>", self._on_click)
 
         status = tk.Frame(self.root, bg=BG_BAR)
         status.pack(side="bottom", fill="x", padx=8, pady=6)
@@ -119,6 +128,28 @@ class VehicleDetectorApp:
         self.open_btn.config(state="disabled" if self.running else "normal")
         self.start_btn.config(state="normal" if self.video_path and not self.running else "disabled")
         self.stop_btn.config(state="normal" if self.running else "disabled")
+        self.unlock_btn.config(state="normal" if self.locked_id is not None else "disabled")
+
+    def _on_click(self, event):
+        if not self.running or self.locked_id is not None or self.view is None:
+            return
+        scale, ox, oy = self.view
+        fx = (event.x - ox) / scale
+        fy = (event.y - oy) / scale
+        best = None
+        for tid, box in self.last_tracks:
+            x1, y1, x2, y2 = box
+            if x1 <= fx <= x2 and y1 <= fy <= y2:
+                area = (x2 - x1) * (y2 - y1)
+                if best is None or area < best[0]:
+                    best = (area, tid)
+        if best is not None:
+            self.locked_id = best[1]
+            self._update_buttons()
+
+    def unlock(self):
+        self.locked_id = None
+        self._update_buttons()
 
     def open_video(self):
         path = filedialog.askopenfilename(
@@ -144,6 +175,8 @@ class VehicleDetectorApp:
         if not self.video_path or self.running:
             return
         self.running = True
+        self.locked_id = None
+        self.last_tracks = []
         self._update_buttons()
         self.worker = threading.Thread(target=self._process_video, args=(self.video_path,), daemon=True)
         self.worker.start()
@@ -174,20 +207,65 @@ class VehicleDetectorApp:
             return
 
         cap = cv2.VideoCapture(path)
+        fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+        tracker = ByteTrackTracker(
+            lost_track_buffer=int(fps * TRACK_MEMORY_SECONDS),
+            frame_rate=fps,
+            track_activation_threshold=THRESHOLD,
+            high_conf_det_threshold=THRESHOLD,
+        )
+        grace_frames = int(fps * LOST_GRACE_SECONDS)
+        current_lock = None
+        last_box = None
+        last_name = ""
+        missing = 0
+        last_items = []
+
         while self.running:
             ok, frame = cap.read()
             if not ok:
                 break
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
             detections = self.model.predict(Image.fromarray(rgb), threshold=THRESHOLD, include_source_image=False)
-            counts = {key: 0 for key in TARGET_CLASSES}
-            for box, class_id, conf in zip(detections.xyxy, detections.class_id, detections.confidence):
-                name = self.class_names.get(int(class_id), "")
-                if name not in TARGET_CLASSES:
-                    continue
-                counts[name] += 1
-                self._draw_box(rgb, box, f"{TARGET_CLASSES[name]} {conf:.2f}", BOX_COLORS[name])
-            text = "   ".join(f"{TARGET_CLASSES[k]}s: {v}" for k, v in counts.items())
+            names = np.array([self.class_names.get(int(c), "") for c in detections.class_id])
+            mask = np.isin(names, list(TARGET_CLASSES)) if len(names) else np.zeros(0, dtype=bool)
+            tracked = tracker.update(detections[mask])
+
+            items = []
+            for box, class_id, conf, tid in zip(tracked.xyxy, tracked.class_id, tracked.confidence, tracked.tracker_id):
+                items.append((int(tid), box.copy(), self.class_names.get(int(class_id), ""), float(conf)))
+            previous = {tid: (box, name) for tid, box, name, _ in last_items if tid >= 0}
+            last_items = items
+            self.last_tracks = [(tid, box) for tid, box, _, _ in items if tid >= 0]
+
+            locked = self.locked_id
+            if locked != current_lock:
+                current_lock = locked
+                last_box, last_name = previous.get(locked, (None, ""))
+                missing = 0
+
+            if locked is None:
+                counts = {key: 0 for key in TARGET_CLASSES}
+                for tid, box, name, conf in items:
+                    counts[name] += 1
+                    tag = f" #{tid}" if tid >= 0 else ""
+                    self._draw_box(rgb, box, f"{TARGET_CLASSES[name]}{tag} {conf:.2f}", BOX_COLORS[name])
+                text = "   ".join(f"{TARGET_CLASSES[k]}s: {v}" for k, v in counts.items())
+            else:
+                target = next((it for it in items if it[0] == locked), None)
+                if target is not None:
+                    _, last_box, last_name, conf = target
+                    missing = 0
+                    self._draw_box(rgb, last_box, f"Target {TARGET_CLASSES[last_name]} #{locked} {conf:.2f}", BOX_COLORS[last_name])
+                    text = f"Locked: {TARGET_CLASSES[last_name]} #{locked}"
+                else:
+                    missing += 1
+                    if last_box is not None and missing <= grace_frames:
+                        self._draw_box(rgb, last_box, f"Target {TARGET_CLASSES[last_name]} #{locked}", BOX_COLORS[last_name])
+                        text = f"Locked: {TARGET_CLASSES.get(last_name, 'Vehicle')} #{locked}"
+                    else:
+                        self._draw_banner(rgb, "Target lost")
+                        text = f"Target lost - searching for #{locked}"
             self._post(rgb, text)
         cap.release()
         self.running = False
@@ -203,6 +281,15 @@ class VehicleDetectorApp:
         ty = max(y1, th + base + 4)
         cv2.rectangle(img, (x1, ty - th - base - 4), (x1 + tw + 6, ty), color, -1)
         cv2.putText(img, label, (x1 + 3, ty - base - 2), cv2.FONT_HERSHEY_SIMPLEX, scale, (18, 18, 18), 1, cv2.LINE_AA)
+
+    @staticmethod
+    def _draw_banner(img, text):
+        scale = max(0.8, img.shape[1] / 900)
+        thickness = max(2, int(scale * 2))
+        (tw, th), base = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, thickness)
+        pad = int(10 * scale)
+        cv2.rectangle(img, (0, 0), (tw + pad * 2, th + base + pad * 2), (18, 18, 18), -1)
+        cv2.putText(img, text, (pad, th + pad), cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 102, 0), thickness, cv2.LINE_AA)
 
     def _post(self, frame, text):
         try:
@@ -231,6 +318,7 @@ class VehicleDetectorApp:
         scale = min(cw / w, ch / h)
         size = (max(int(w * scale), 1), max(int(h * scale), 1))
         img = Image.fromarray(np.ascontiguousarray(rgb)).resize(size, Image.BILINEAR)
+        self.view = (scale, (cw - size[0]) / 2, (ch - size[1]) / 2)
         self.photo = ImageTk.PhotoImage(img)
         self.canvas.delete("all")
         self.canvas.create_image(cw // 2, ch // 2, image=self.photo, anchor="center")

@@ -31,6 +31,7 @@ OKC = (143, 211, 168)
 
 SR = 44100
 MASTER = 0.85
+VOLUME = 1.0
 
 
 def now_ms():
@@ -410,7 +411,7 @@ class Voice:
 
     def apply(self):
         if self.alive():
-            v = clamp(self.gain.value() * MASTER, 0, 1)
+            v = clamp(self.gain.value() * MASTER * VOLUME, 0, 1)
             if self.pan:
                 self.ch.set_volume(v * self.pan[0], v * self.pan[1])
             else:
@@ -673,6 +674,7 @@ class Assets:
     def _load_base(self):
         self.scream = load_sound("scream.mp3", 1.8)
         self._load_chant()
+        self._load_hear()
         self._load_tinnitus()
         self._load_knife()
         if DEMO:
@@ -719,6 +721,19 @@ class Assets:
             names.append("tv_wrong")
         self.glass = {k: Clip(f"{k}.mp4") for k in names}
         self.clips = [self.intro, self.scare, self.walker, self.turn, self.hand] + ([self.eye_clip] if self.eye_clip else []) + list(self.glass.values())
+
+    def _load_hear(self):
+        self.hear_me = self.secret = None
+        snd = load_sound("hear_me.wav")
+        if snd is None:
+            return
+        arr = sound_array(snd)
+        if arr.ndim == 1:
+            arr = np.stack([arr, arr], axis=1)
+        cut = int(HEAR_SPLIT * SR)
+        gap = np.zeros((int(HEAR_GAP * SR), arr.shape[1]), dtype=arr.dtype)
+        self.hear_me = to_sound(np.concatenate([arr[:cut], gap]))
+        self.secret = to_sound(arr[cut:])
 
     def _load_chant(self):
         snd = load_sound("one_two_three.wav")
@@ -1127,6 +1142,39 @@ def keyframes(frames, k):
             u = 0 if b[0] == a[0] else ease_in_out((k - a[0]) / (b[0] - a[0]))
             return tuple(a[j] + (b[j] - a[j]) * u for j in range(1, len(a)))
     return frames[-1][1:]
+
+
+class Slider:
+    def __init__(self, value=0.0):
+        self.value = value
+        self.label = "SLIDER"
+        self.disabled = False
+        self.rect = None
+        self.gap = None
+        self.cb = self.grab
+
+    def grab(self):
+        S.slider_drag = self
+
+    def set_from(self, pos):
+        if self.rect and self.rect.w > 0:
+            self.value = clamp((pos[0] - self.rect.x) / self.rect.w, 0, 1)
+
+    def blocks(self, maxw):
+        w = int(min(maxw * 0.6, 520))
+        h = int(clamp(4 * vmin(), 22, 40))
+
+        def draw(surf, x, y, bright):
+            self.rect = pygame.Rect(int(x), int(y), w, h)
+            P.hits.append((self.rect, self))
+            c = brighten(PHOSPHOR) if bright else PHOSPHOR
+            mid = int(y + h / 2)
+            pygame.draw.line(surf, DIM, (int(x), mid), (int(x + w), mid), 2)
+            fx = int(x + w * self.value)
+            pygame.draw.line(surf, c, (int(x), mid), (fx, mid), 4)
+            kw = max(8, h // 3)
+            pygame.draw.rect(surf, c, pygame.Rect(fx - kw // 2, int(y), kw, h))
+        return [Block(w, h, draw, False)]
 
 
 class Eye:
@@ -1865,6 +1913,8 @@ KEYS = []
 
 
 class State:
+    slider_drag = None
+    hear_loop = None
     gate = True
     intro_clown = False
     intro_player = None
@@ -2000,6 +2050,7 @@ def stage_questions():
 
 
 ACTIONS = [
+    dict(text="Your friend is whispering to you.", volume=True),
     dict(text="Wave hello to your friend.", hold="Keep waving.", secs=5),
     dict(text="Close your eyes and count to ten. Your friend will hide.", eyes=True),
     dict(text="Bring your favorite toy and show it to your friend.", done="Press DONE when you are back."),
@@ -2063,15 +2114,88 @@ def eyes_closed(sub):
     yield 2000
 
 
+HEAR_SPLIT = 1.9
+HEAR_GAP = 1.3
+VOL_START = 0.08
+VOL_DONE = 0.9
+SETTINGS_FILE = "settings.json"
+
+
+def settings_path():
+    return os.path.join(os.path.dirname(save_path()), SETTINGS_FILE)
+
+
+def load_settings():
+    global VOLUME
+    try:
+        with open(settings_path()) as f:
+            VOLUME = clamp(float(json.load(f).get("volume", 1.0)), 0.05, 1.0)
+    except (OSError, ValueError, AttributeError, TypeError):
+        pass
+
+
+def write_settings():
+    try:
+        path = settings_path()
+        if os.path.dirname(path):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            json.dump({"volume": VOLUME}, f)
+    except OSError:
+        pass
+
+
+def volume_action(sub, panel):
+    global VOLUME
+    slider = Slider(VOL_START)
+    VOLUME = VOL_START
+    sub.text = "Turn up the volume until you can hear him."
+    panel.append(slider)
+    loop = Voice(A.hear_me, 0.9, loops=-1) if A.hear_me else None
+    S.hear_loop = loop
+
+    def key(k):
+        if k in (pygame.K_RIGHT, pygame.K_UP):
+            slider.value = clamp(slider.value + 0.05, 0, 1)
+        elif k in (pygame.K_LEFT, pygame.K_DOWN):
+            slider.value = clamp(slider.value - 0.05, 0, 1)
+
+    KEYS.append(key)
+
+    def follow():
+        global VOLUME
+        VOLUME = max(0.05, slider.value)
+        return True if slider.value >= VOL_DONE else None
+
+    yield follow
+    if key in KEYS:
+        KEYS.remove(key)
+    S.slider_drag = None
+    VOLUME = max(0.05, slider.value)
+    write_settings()
+    S.hear_loop = None
+    if loop:
+        loop.fade_out(0.25, 1.0)
+    yield 900
+    hide_panel()
+    yield 500
+    if A.secret:
+        play(A.secret, 1.0)
+        yield int(A.secret.get_length() * 1000) + 600
+
+
 def stage_actions():
     for a in ACTIONS:
         q = Text("", "h2", eff=SHADOW)
         sub = Text("", "p", eff=SHADOW)
         row = Row([Button("DONE")], hidden=True)
-        show_panel([q, sub, row])
+        elems = [q, sub, row]
+        show_panel(elems)
         yield from type_text(q, a["text"])
         yield 900
-        if a.get("eyes"):
+        if a.get("volume"):
+            yield from volume_action(sub, elems)
+        elif a.get("eyes"):
             yield from eyes_closed(sub)
         elif a.get("done"):
             sub.text = a["done"]
@@ -2896,9 +3020,16 @@ def show_gate():
 
 
 def return_to_menu():
+    global VOLUME
     RUN.gen = None
     RUN.cond = None
     KEYS.clear()
+    S.slider_drag = None
+    if S.hear_loop:
+        S.hear_loop.stop()
+        S.hear_loop = None
+        VOLUME = 1.0
+        load_settings()
     PLAYER_WALK.set(False, None)
     if S.glass:
         if S.glass.get("music"):
@@ -2963,6 +3094,7 @@ def handle_event(ev):
         on_pointer_down(ev)
         return
     if ev.type == pygame.MOUSEBUTTONUP:
+        S.slider_drag = None
         on_pointer_up(ev)
         return
     if ev.type == pygame.KEYDOWN:
@@ -3019,6 +3151,7 @@ def main():
     pygame.mixer.pre_init(SR, -16, 2, 512)
     pygame.init()
     pygame.mixer.set_num_channels(64)
+    load_settings()
     pygame.display.set_caption("Dark Glass Demo" if DEMO else "Dark Glass")
     icon = pygame.Surface((32, 32))
     icon.fill(VOID)
@@ -3065,6 +3198,11 @@ def finish_loading():
 
 
 def tick(dt):
+    if S.slider_drag is not None:
+        if pygame.mouse.get_pressed()[0] or S.slider_drag.rect is None:
+            S.slider_drag.set_from(R.to_crt(pygame.mouse.get_pos()))
+        else:
+            S.slider_drag = None
     RUN.update()
     for pl in PLAYERS:
         pl.update(dt)

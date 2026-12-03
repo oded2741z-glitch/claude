@@ -12,6 +12,8 @@ else:
 
 import queue
 import threading
+import traceback
+from datetime import datetime
 import tkinter as tk
 from tkinter import filedialog, ttk
 
@@ -313,7 +315,14 @@ class VehicleDetectorApp:
             self.model = model
             self.load_result = ""
         except Exception as exc:
-            self.load_result = str(exc)[:120] or type(exc).__name__
+            try:
+                with open(os.path.join(APP_DIR, "error.log"), "a", encoding="utf-8") as log:
+                    log.write(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] Load Model ({device})\n")
+                    log.write(traceback.format_exc())
+                    log.write("\n")
+            except OSError:
+                pass
+            self.load_result = (str(exc)[:100] or type(exc).__name__) + " (see error.log)"
 
     def _on_model_loaded(self, error):
         self.loading = False

@@ -159,6 +159,7 @@ class VehicleDetectorApp:
     def _load_model(self):
         if self.model is None:
             self._post(None, "Loading RF-DETR model...")
+            os.environ["RF_HOME"] = os.path.dirname(os.path.abspath(__file__))
             from rfdetr import RFDETRMedium
             from rfdetr.assets.coco_classes import COCO_CLASSES
             self.model = RFDETRMedium()

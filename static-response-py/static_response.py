@@ -1913,6 +1913,7 @@ KEYS = []
 
 
 class State:
+    cont_row = None
     slider_drag = None
     hear_loop = None
     gate = True
@@ -2079,6 +2080,21 @@ def wait_done(row):
     yield (lambda: box["v"])
     if key in KEYS:
         KEYS.remove(key)
+
+
+CONTINUE_DELAY = 1200
+
+
+def continue_row():
+    S.cont_row = Row([Button("CONTINUE")], hidden=True)
+    return S.cont_row
+
+
+def wait_continue():
+    row = S.cont_row
+    yield CONTINUE_DELAY
+    yield from wait_done(row)
+    S.cont_row = None
 
 
 HAND_HIT = 0.5
@@ -2504,9 +2520,9 @@ def stage_clown_game():
 def stage_clown(intro=True):
     if intro:
         show_panel([Text("ONE, TWO, THREE, CLOWN", "h2"),
-                    Text("He wants to play. Walk to him while his back is turned. When he turns around, do not move.", color=DIM)])
-        length = play_chant()
-        yield max(4500, int(length * 1000) + 400)
+                    Text("He wants to play. Walk to him while his back is turned. When he turns around, do not move.", color=DIM)] + [continue_row()])
+        play_chant()
+        yield from wait_continue()
         hide_panel()
     while True:
         ok = yield from stage_clown_game()
@@ -2708,8 +2724,8 @@ def play_hour(h, show_help, save=True):
         show_panel([Text("DON'T LEAVE YOUR ROOM", "h2"),
                     Text("Mom said: do not leave your room until morning. Watch the TV. When the clown on the TV disappears for a moment, "
                          "something in the room behind you has changed. Press SPACE to turn around, click on what changed to put it back, "
-                         "and turn back to the TV. Do not stay in the room. Survive until 7 AM.", color=DIM)])
-        yield 7000
+                         "and turn back to the TV. Do not stay in the room. Survive until 7 AM.", color=DIM)] + [continue_row()])
+        yield from wait_continue()
         hide_panel()
     while True:
         S.glass["mode"] = "intro"
@@ -2908,8 +2924,8 @@ def demo_room(show_help):
     if show_help:
         show_panel([Text("DON'T LEAVE YOUR ROOM", "h2"),
                     Text("Press SPACE to turn around and look at the room behind you. "
-                         "In the full game, things in the room change during the night, and you must click on them to put them back.", color=DIM)])
-        yield 7000
+                         "In the full game, things in the room change during the night, and you must click on them to put them back.", color=DIM)] + [continue_row()])
+        yield from wait_continue()
         hide_panel()
     yield from glass_night(0, demo=True)
     glass_teardown()

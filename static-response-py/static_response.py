@@ -60,13 +60,23 @@ def ease_in_out(k):
 
 # ---------------------------------------------------------------- images
 
+def read_bgr(name):
+    try:
+        data = np.fromfile(os.path.join(IMG_DIR, name), dtype=np.uint8)
+    except OSError:
+        return None
+    return cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None
+
+
 def read_rgb(name):
-    bgr = cv2.imread(os.path.join(IMG_DIR, name), cv2.IMREAD_COLOR)
+    bgr = read_bgr(name)
+    if bgr is None:
+        raise FileNotFoundError(f"Missing or damaged image: {os.path.join(IMG_DIR, name)}")
     return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
 
 
 def read_optional(name):
-    bgr = cv2.imread(os.path.join(IMG_DIR, name), cv2.IMREAD_COLOR)
+    bgr = read_bgr(name)
     return None if bgr is None else cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
 
 
@@ -694,7 +704,8 @@ class Assets:
             self.clips = [self.intro, self.scare, self.walker, self.turn, empty]
             return
         self.eye = css_filter(read_rgb("eye.jpg"), ("gray", 1), ("contrast", 1.2), ("bright", 0.9))
-        self.flash = [css_filter(read_rgb("character.jpg"), ("contrast", 1.2), ("bright", 0.95))]
+        ch = read_optional("character.jpg")
+        self.flash = [css_filter(ch, ("contrast", 1.2), ("bright", 0.95))] if ch is not None else []
         self.hand = Clip("hand.mp4")
         self.eye_clip = Clip("eye.mp4") if os.path.exists(os.path.join(IMG_DIR, "eye.mp4")) else None
         self.peek = {"flash": (css_filter(read_rgb("family.jpg"), ("gray", 1), ("bright", 0.95), ("contrast", 1.4)), 0.9, 1.05),
@@ -2125,7 +2136,7 @@ def eyes_closed(sub):
     random.choice([cue_whisper, cue_knock])(0.7)
     yield 3000
     S.blackout = False
-    S.flash_img = A.flash[0]
+    S.flash_img = A.flash[0] if A.flash else None
     S.flash_until = now_ms() + 320
     show_panel([Text("Open your eyes.", "h2")])
     yield 2000

@@ -1,5 +1,15 @@
 import os
 import sys
+
+for _name in ("stdout", "stderr"):
+    if getattr(sys, _name) is None:
+        setattr(sys, _name, open(os.devnull, "w"))
+
+if getattr(sys, "frozen", False):
+    APP_DIR = os.path.dirname(os.path.abspath(sys.executable))
+else:
+    APP_DIR = os.path.dirname(os.path.abspath(__file__))
+
 import queue
 import threading
 import tkinter as tk
@@ -291,7 +301,7 @@ class VehicleDetectorApp:
 
     def _load_model_worker(self, device):
         try:
-            os.environ["RF_HOME"] = os.path.dirname(os.path.abspath(__file__))
+            os.environ["RF_HOME"] = APP_DIR
             from rfdetr import RFDETRMedium
             from rfdetr.assets.coco_classes import COCO_CLASSES
             if device == "GPU":

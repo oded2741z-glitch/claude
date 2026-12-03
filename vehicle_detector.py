@@ -39,6 +39,10 @@ class VehicleDetectorApp:
         self.model = None
         self.loading = False
         self.load_result = None
+        self.model_device = None
+        self.gpu_available = None
+        self.gpu_checked = False
+        self.video_finished = False
         self.class_names = None
         self.video_path = None
         self.running = False
@@ -55,6 +59,7 @@ class VehicleDetectorApp:
         self._dark_title_bar()
         self.root.protocol("WM_DELETE_WINDOW", self.quit)
         self.root.after(30, self._poll_frames)
+        threading.Thread(target=self._check_gpu, daemon=True).start()
 
     def _set_blank_icon(self):
         icon = tk.PhotoImage(width=16, height=16)
@@ -95,6 +100,21 @@ class VehicleDetectorApp:
             font=("Segoe UI", 13, "bold"),
         ).pack(side="left", padx=(0, 16))
 
+        tk.Label(toolbar, text="Device", bg=BG_BAR, fg=FG_MUTED, font=("Segoe UI", 10)).pack(side="left", padx=(0, 4))
+        self.device_var = tk.StringVar(value="CPU")
+        self.device_var.trace_add("write", lambda *a: self._update_buttons())
+        self.device_menu = tk.OptionMenu(toolbar, self.device_var, "CPU", "GPU")
+        self.device_menu.config(
+            bg=BG_BUTTON, fg=FG_TEXT, activebackground=BG_BUTTON, activeforeground=ACCENT,
+            disabledforeground=FG_MUTED, relief="flat", bd=0, highlightthickness=1,
+            highlightbackground=BG_BAR, font=("Segoe UI", 10), width=4, cursor="hand2",
+        )
+        self.device_menu["menu"].config(
+            bg=BG_BUTTON, fg=FG_TEXT, activebackground=BG_BAR, activeforeground=ACCENT,
+            disabledforeground=FG_MUTED, bd=0, font=("Segoe UI", 10),
+        )
+        self.device_menu["menu"].entryconfig("GPU", state="disabled")
+        self.device_menu.pack(side="left", padx=(0, 8), ipady=2)
         self.load_btn = self._button(toolbar, "Load Model", self.load_model)
         self.load_btn.pack(side="left", padx=4)
         self.open_btn = self._button(toolbar, "Open Video", self.open_video)
@@ -155,7 +175,10 @@ class VehicleDetectorApp:
 
     def _update_buttons(self):
         self.open_btn.config(state="disabled" if self.running else "normal")
-        self.load_btn.config(state="disabled" if self.loading or self.model is not None else "normal")
+        needs_load = self.model is None or self.device_var.get() != self.model_device
+        busy = self.loading or self.running
+        self.load_btn.config(state="normal" if needs_load and not busy else "disabled")
+        self.device_menu.config(state="disabled" if busy else "normal")
         ready = self.video_path and self.model is not None and not self.running
         self.start_btn.config(state="normal" if ready else "disabled")
         self.stop_btn.config(state="normal" if self.running else "disabled")
@@ -208,7 +231,7 @@ class VehicleDetectorApp:
         self.video_path = path
         self.file_label.config(text=os.path.basename(path), fg=FG_TEXT)
         if not self.loading:
-            self.count_label.config(text="Model ready" if self.model is not None else "")
+            self.count_label.config(text=f"Model ready ({self.model_device})" if self.model is not None else "")
         cap = cv2.VideoCapture(path)
         ok, frame = cap.read()
         cap.release()
@@ -237,23 +260,46 @@ class VehicleDetectorApp:
         self.running = False
         self.root.destroy()
 
+    def _check_gpu(self):
+        try:
+            import torch
+            self.gpu_available = bool(torch.cuda.is_available())
+        except Exception:
+            self.gpu_available = False
+
+    def _apply_gpu_check(self):
+        self.gpu_checked = True
+        if self.gpu_available:
+            self.device_menu["menu"].entryconfig("GPU", state="normal")
+            if self.model is None and not self.loading:
+                self.device_var.set("GPU")
+
     def load_model(self):
-        if self.loading or self.model is not None:
+        if self.loading or self.running:
             return
+        device = self.device_var.get()
+        if self.model is not None and device == self.model_device:
+            return
+        self.model = None
+        self.model_device = None
         self.loading = True
         self.count_label.config(text="Loading model...")
         self.progress.pack(side="right", padx=(0, 12))
         self.progress.start(12)
         self._update_buttons()
-        threading.Thread(target=self._load_model_worker, daemon=True).start()
+        threading.Thread(target=self._load_model_worker, args=(device,), daemon=True).start()
 
-    def _load_model_worker(self):
+    def _load_model_worker(self, device):
         try:
             os.environ["RF_HOME"] = os.path.dirname(os.path.abspath(__file__))
             from rfdetr import RFDETRMedium
             from rfdetr.assets.coco_classes import COCO_CLASSES
-            model = RFDETRMedium()
+            if device == "GPU":
+                import torch
+                torch.cuda.empty_cache()
+            model = RFDETRMedium(device="cuda" if device == "GPU" else "cpu")
             self.class_names = COCO_CLASSES
+            self.model_device = device
             self.model = model
             self.load_result = ""
         except Exception as exc:
@@ -266,7 +312,7 @@ class VehicleDetectorApp:
         if error:
             self.count_label.config(text=f"Model error: {error}", fg=DANGER)
         else:
-            self.count_label.config(text="Model ready", fg=FG_TEXT)
+            self.count_label.config(text=f"Model ready ({self.model_device})", fg=FG_TEXT)
         self._update_buttons()
 
     def _process_video(self, path):
@@ -332,7 +378,7 @@ class VehicleDetectorApp:
             self._post(rgb, text)
         cap.release()
         self.running = False
-        self.root.after(0, self._update_buttons)
+        self.video_finished = True
 
     @staticmethod
     def _draw_box(img, box, label, color):
@@ -363,6 +409,11 @@ class VehicleDetectorApp:
             pass
 
     def _poll_frames(self):
+        if not self.gpu_checked and self.gpu_available is not None:
+            self._apply_gpu_check()
+        if self.video_finished:
+            self.video_finished = False
+            self._update_buttons()
         if self.load_result is not None:
             error, self.load_result = self.load_result, None
             self._on_model_loaded(error)

@@ -1913,6 +1913,7 @@ KEYS = []
 
 
 class State:
+    clown_help_seen = False
     cont_row = None
     slider_drag = None
     hear_loop = None
@@ -2519,10 +2520,16 @@ def stage_clown_game():
 
 def stage_clown(intro=True):
     if intro:
+        first = not S.clown_help_seen
+        S.clown_help_seen = True
         show_panel([Text("ONE, TWO, THREE, CLOWN", "h2"),
-                    Text("He wants to play. Walk to him while his back is turned. When he turns around, do not move.", color=DIM)] + [continue_row()])
-        play_chant()
-        yield from wait_continue()
+                    Text("He wants to play. Walk to him while his back is turned. When he turns around, do not move.", color=DIM)]
+                   + ([continue_row()] if first else []))
+        length = play_chant()
+        if first:
+            yield from wait_continue()
+        else:
+            yield max(4500, int(length * 1000) + 400)
         hide_panel()
     while True:
         ok = yield from stage_clown_game()
@@ -2756,7 +2763,7 @@ SAVE_FILE = "save.json"
 def save_path():
     if getattr(sys, "frozen", False):
         base = os.environ.get("APPDATA") or os.path.expanduser("~")
-        return os.path.join(base, "DarkGlass", SAVE_FILE)
+        return os.path.join(base, "NobodyCame", SAVE_FILE)
     return SAVE_FILE
 
 
@@ -2869,6 +2876,7 @@ def begin(segments, finish):
     yield (lambda: True if A.ready() else None)
     hide_panel()
     S.game = Game()
+    S.clown_help_seen = False
     AU.start_drone()
     for i, (_, fn) in enumerate(segments):
         yield from fn()
@@ -2907,7 +2915,7 @@ def game_complete():
 
 
 def show_end():
-    show_panel([Text("DARK GLASS", "h1", color=BLOOD, eff=("glow", BLOOD, 0.5, 12)),
+    show_panel([Text("NOBODY CAME", "h1", color=BLOOD, eff=("glow", BLOOD, 0.5, 12)),
                 Text("THANK YOU FOR PLAYING", color=DIM),
                 Row([Button("PLAY AGAIN", new_game)], glitch=False),
                 exit_row()])
@@ -2946,9 +2954,9 @@ def start_demo():
 
 
 def show_demo_end():
-    show_panel([Text("DARK GLASS", "h1", color=BLOOD, eff=("glow", BLOOD, 0.5, 12)),
+    show_panel([Text("NOBODY CAME", "h1", color=BLOOD, eff=("glow", BLOOD, 0.5, 12)),
                 Text("He will be back tomorrow night.", "h2", eff=SHADOW),
-                Text("THANK YOU FOR PLAYING THE DEMO. WISHLIST DARK GLASS ON STEAM.", color=DIM),
+                Text("THANK YOU FOR PLAYING THE DEMO. WISHLIST NOBODY CAME ON STEAM.", color=DIM),
                 Row([Button("PLAY AGAIN", start_demo)], glitch=False),
                 exit_row()])
 
@@ -2956,7 +2964,7 @@ def show_demo_end():
 def show_demo_intro():
     set_intro_clown(True)
     show_panel([
-        Text("DARK GLASS", "h1"),
+        Text("NOBODY CAME", "h1"),
         Text("DEMO", "warn"),
         OList(["Sit in a dark room.",
                "Wear headphones and turn the volume up.",
@@ -3004,7 +3012,7 @@ def show_intro():
     else:
         main_row = Row([Button("BEGIN", new_game)], glitch=False)
     show_panel([
-        Text("DARK GLASS", "h1"),
+        Text("NOBODY CAME", "h1"),
         OList(["Sit in a dark room.",
                "Wear headphones and turn the volume up.",
                "Answer honestly. Do what you are asked.",
@@ -3028,7 +3036,7 @@ def exit_row():
 
 def show_gate():
     show_panel([
-        Text("DARK GLASS", "h1"),
+        Text("NOBODY CAME", "h1"),
         Text("PUT ON HEADPHONES. THIS PROGRAM USES SOUND.", "warn"),
         Row([Button("CLICK TO ENTER")], glitch=False),
         exit_row(),
@@ -3168,7 +3176,7 @@ def main():
     pygame.init()
     pygame.mixer.set_num_channels(64)
     load_settings()
-    pygame.display.set_caption("Dark Glass Demo" if DEMO else "Dark Glass")
+    pygame.display.set_caption("Nobody Came Demo" if DEMO else "Nobody Came")
     icon = pygame.Surface((32, 32))
     icon.fill(VOID)
     pygame.display.set_icon(icon)

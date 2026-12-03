@@ -3,7 +3,7 @@ import sys
 import queue
 import threading
 import tkinter as tk
-from tkinter import filedialog
+from tkinter import filedialog, ttk
 
 import cv2
 import numpy as np
@@ -35,6 +35,8 @@ class VehicleDetectorApp:
         self._set_blank_icon()
 
         self.model = None
+        self.loading = False
+        self.load_result = None
         self.class_names = None
         self.video_path = None
         self.running = False
@@ -90,6 +92,8 @@ class VehicleDetectorApp:
             font=("Segoe UI", 13, "bold"),
         ).pack(side="left", padx=(0, 16))
 
+        self.load_btn = self._button(toolbar, "Load Model", self.load_model)
+        self.load_btn.pack(side="left", padx=4)
         self.open_btn = self._button(toolbar, "Open Video", self.open_video)
         self.open_btn.pack(side="left", padx=4)
         self.start_btn = self._button(toolbar, "Start", self.start)
@@ -114,6 +118,17 @@ class VehicleDetectorApp:
         self.count_label = tk.Label(status, text="", bg=BG_BAR, fg=FG_TEXT, font=("Segoe UI", 10))
         self.count_label.pack(side="right")
 
+        style = ttk.Style(self.root)
+        style.theme_use("clam")
+        style.configure(
+            "Accent.Horizontal.TProgressbar",
+            background=ACCENT, troughcolor=BG_PANEL, bordercolor=BG_BAR,
+            lightcolor=ACCENT, darkcolor=ACCENT,
+        )
+        self.progress = ttk.Progressbar(
+            status, mode="indeterminate", length=220, style="Accent.Horizontal.TProgressbar",
+        )
+
         self._update_buttons()
 
     def _draw_prompt(self):
@@ -126,7 +141,9 @@ class VehicleDetectorApp:
 
     def _update_buttons(self):
         self.open_btn.config(state="disabled" if self.running else "normal")
-        self.start_btn.config(state="normal" if self.video_path and not self.running else "disabled")
+        self.load_btn.config(state="disabled" if self.loading or self.model is not None else "normal")
+        ready = self.video_path and self.model is not None and not self.running
+        self.start_btn.config(state="normal" if ready else "disabled")
         self.stop_btn.config(state="normal" if self.running else "disabled")
         self.unlock_btn.config(state="normal" if self.locked_id is not None else "disabled")
 
@@ -160,7 +177,8 @@ class VehicleDetectorApp:
             return
         self.video_path = path
         self.file_label.config(text=os.path.basename(path), fg=FG_TEXT)
-        self.count_label.config(text="")
+        if not self.loading:
+            self.count_label.config(text="Model ready" if self.model is not None else "")
         cap = cv2.VideoCapture(path)
         ok, frame = cap.read()
         cap.release()
@@ -172,7 +190,7 @@ class VehicleDetectorApp:
         self._update_buttons()
 
     def start(self):
-        if not self.video_path or self.running:
+        if not self.video_path or self.running or self.model is None:
             return
         self.running = True
         self.locked_id = None
@@ -189,23 +207,39 @@ class VehicleDetectorApp:
         self.running = False
         self.root.destroy()
 
-    def _load_model(self):
-        if self.model is None:
-            self._post(None, "Loading RF-DETR model...")
+    def load_model(self):
+        if self.loading or self.model is not None:
+            return
+        self.loading = True
+        self.count_label.config(text="Loading model...")
+        self.progress.pack(side="right", padx=(0, 12))
+        self.progress.start(12)
+        self._update_buttons()
+        threading.Thread(target=self._load_model_worker, daemon=True).start()
+
+    def _load_model_worker(self):
+        try:
             os.environ["RF_HOME"] = os.path.dirname(os.path.abspath(__file__))
             from rfdetr import RFDETRMedium
             from rfdetr.assets.coco_classes import COCO_CLASSES
-            self.model = RFDETRMedium()
+            model = RFDETRMedium()
             self.class_names = COCO_CLASSES
+            self.model = model
+            self.load_result = ""
+        except Exception as exc:
+            self.load_result = str(exc)[:120] or type(exc).__name__
+
+    def _on_model_loaded(self, error):
+        self.loading = False
+        self.progress.stop()
+        self.progress.pack_forget()
+        if error:
+            self.count_label.config(text=f"Model error: {error}", fg=DANGER)
+        else:
+            self.count_label.config(text="Model ready", fg=FG_TEXT)
+        self._update_buttons()
 
     def _process_video(self, path):
-        try:
-            self._load_model()
-        except Exception as exc:
-            self._post(None, f"Model error: {exc}")
-            self.running = False
-            return
-
         cap = cv2.VideoCapture(path)
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
         tracker = ByteTrackTracker(
@@ -300,11 +334,14 @@ class VehicleDetectorApp:
             pass
 
     def _poll_frames(self):
+        if self.load_result is not None:
+            error, self.load_result = self.load_result, None
+            self._on_model_loaded(error)
         try:
             frame, text = self.frames.get_nowait()
             if frame is not None:
                 self._show_frame(frame)
-            self.count_label.config(text=text)
+            self.count_label.config(text=text, fg=FG_TEXT)
         except queue.Empty:
             pass
         except tk.TclError:

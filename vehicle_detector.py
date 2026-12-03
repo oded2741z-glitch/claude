@@ -21,6 +21,8 @@ DANGER = "#ff0000"
 TARGET_CLASSES = {"car": "Car", "truck": "Truck"}
 BOX_COLORS = {"car": (255, 102, 0), "truck": (255, 255, 255)}
 THRESHOLD = 0.5
+DEFAULT_FOV = 70.0
+VEHICLE_WIDTHS = {"car": 1.8, "truck": 2.5}
 LOST_GRACE_SECONDS = 1.0
 TRACK_MEMORY_SECONDS = 10.0
 
@@ -46,6 +48,7 @@ class VehicleDetectorApp:
         self.view = None
         self.last_tracks = []
         self.locked_id = None
+        self.fov = DEFAULT_FOV
 
         self._build_ui()
         self.root.update_idletasks()
@@ -102,6 +105,17 @@ class VehicleDetectorApp:
         self.stop_btn.pack(side="left", padx=4)
         self.unlock_btn = self._button(toolbar, "Unlock", self.unlock)
         self.unlock_btn.pack(side="left", padx=4)
+
+        tk.Label(toolbar, text="FOV", bg=BG_BAR, fg=FG_MUTED, font=("Segoe UI", 10)).pack(side="left", padx=(16, 4))
+        self.fov_var = tk.StringVar(value=f"{DEFAULT_FOV:g}")
+        self.fov_var.trace_add("write", self._on_fov_change)
+        tk.Entry(
+            toolbar, textvariable=self.fov_var, width=5, justify="center",
+            bg=BG_BUTTON, fg=FG_TEXT, insertbackground=FG_TEXT, relief="flat", bd=0,
+            highlightthickness=1, highlightbackground=BG_BAR, highlightcolor=ACCENT,
+            font=("Segoe UI", 10),
+        ).pack(side="left", ipady=5)
+        tk.Label(toolbar, text="\u00b0", bg=BG_BAR, fg=FG_MUTED, font=("Segoe UI", 10)).pack(side="left", padx=(2, 0))
         self._button(toolbar, "Quit", self.quit, fg=DANGER).pack(side="right", padx=4)
 
         self.canvas = tk.Canvas(
@@ -163,6 +177,22 @@ class VehicleDetectorApp:
         if best is not None:
             self.locked_id = best[1]
             self._update_buttons()
+
+    def _on_fov_change(self, *args):
+        try:
+            value = float(self.fov_var.get())
+        except ValueError:
+            return
+        if 1.0 <= value <= 179.0:
+            self.fov = value
+
+    def _distance(self, box, name, frame_width):
+        box_width = max(float(box[2] - box[0]), 1.0)
+        focal = (frame_width / 2.0) / np.tan(np.radians(self.fov) / 2.0)
+        return VEHICLE_WIDTHS[name] * focal / box_width
+
+    def _distance_label(self, box, name, frame_width):
+        return f"{self._distance(box, name, frame_width):.0f} m"
 
     def unlock(self):
         self.locked_id = None
@@ -282,20 +312,19 @@ class VehicleDetectorApp:
                 counts = {key: 0 for key in TARGET_CLASSES}
                 for tid, box, name, conf in items:
                     counts[name] += 1
-                    tag = f" #{tid}" if tid >= 0 else ""
-                    self._draw_box(rgb, box, f"{TARGET_CLASSES[name]}{tag} {conf:.2f}", BOX_COLORS[name])
+                    self._draw_box(rgb, box, self._distance_label(box, name, rgb.shape[1]), BOX_COLORS[name])
                 text = "   ".join(f"{TARGET_CLASSES[k]}s: {v}" for k, v in counts.items())
             else:
                 target = next((it for it in items if it[0] == locked), None)
                 if target is not None:
                     _, last_box, last_name, conf = target
                     missing = 0
-                    self._draw_box(rgb, last_box, f"Target {TARGET_CLASSES[last_name]} #{locked} {conf:.2f}", BOX_COLORS[last_name])
+                    self._draw_box(rgb, last_box, self._distance_label(last_box, last_name, rgb.shape[1]), BOX_COLORS[last_name])
                     text = f"Locked: {TARGET_CLASSES[last_name]} #{locked}"
                 else:
                     missing += 1
                     if last_box is not None and missing <= grace_frames:
-                        self._draw_box(rgb, last_box, f"Target {TARGET_CLASSES[last_name]} #{locked}", BOX_COLORS[last_name])
+                        self._draw_box(rgb, last_box, self._distance_label(last_box, last_name, rgb.shape[1]), BOX_COLORS[last_name])
                         text = f"Locked: {TARGET_CLASSES.get(last_name, 'Vehicle')} #{locked}"
                     else:
                         self._draw_banner(rgb, "Target lost")
@@ -308,7 +337,7 @@ class VehicleDetectorApp:
     @staticmethod
     def _draw_box(img, box, label, color):
         x1, y1, x2, y2 = map(int, box)
-        thickness = max(2, img.shape[1] // 500)
+        thickness = max(1, img.shape[1] // 1920)
         cv2.rectangle(img, (x1, y1), (x2, y2), color, thickness)
         scale = max(0.5, img.shape[1] / 1600)
         (tw, th), base = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, scale, 1)

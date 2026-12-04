@@ -685,6 +685,7 @@ class Assets:
         self.scream = load_sound("scream.mp3", 1.8)
         self._load_chant()
         self._load_hear()
+        self.no_monsters = load_sound("no_monsters.wav")
         self._load_tinnitus()
         self._load_knife()
         if DEMO:
@@ -2748,6 +2749,9 @@ def play_hour(h, show_help, save=True):
                          "and turn back to the TV. Do not stay in the room. Survive until 7 AM.", color=DIM)] + [continue_row()])
         yield from wait_continue()
         hide_panel()
+        if A.no_monsters:
+            play(A.no_monsters, 1.0)
+            yield int(A.no_monsters.get_length() * 1000) + 300
     while True:
         S.glass["mode"] = "intro"
         show_panel([Text(hour_label(h), "h2")])

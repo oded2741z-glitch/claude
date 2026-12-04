@@ -1722,6 +1722,9 @@ class Renderer:
             self.draw_turn(c, clamp(k, 0, 1))
         else:
             self.draw_room_view(c)
+            if not DEMO and not RELEASE and not gl.get("demo") and gl.get("change"):
+                x0, y0, x1, y1 = change_rect(gl["change"])
+                pygame.draw.rect(c, (255, 0, 0), pygame.Rect(int(x0), int(y0), int(x1 - x0), int(y1 - y0)), 2)
         if t < gl.get("flicker_until", 0) and (t // 70) % 2 == 0:
             c.fill((0, 0, 0))
         if t < gl.get("miss_until", 0):

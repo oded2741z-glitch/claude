@@ -686,6 +686,15 @@ class Assets:
         self._load_chant()
         self._load_hear()
         self.no_monsters = load_sound("no_monsters.wav")
+        self.open_eyes = load_sound("open_your_eyes.wav")
+        self.see_you = None
+        snd = load_sound("i_see_you.wav")
+        if snd is not None:
+            arr = sound_array(snd)
+            if arr.ndim == 1:
+                arr = np.stack([arr, arr], axis=1)
+            gap = np.zeros((int(SEE_YOU_GAP * SR), arr.shape[1]), dtype=arr.dtype)
+            self.see_you = to_sound(np.concatenate([arr, gap]))
         self._load_tinnitus()
         self._load_knife()
         if DEMO:
@@ -1514,6 +1523,7 @@ class Renderer:
             self.draw_flash(c, S.flash_img)
         self.draw_peek(c)
         self.draw_hand(c)
+        self.draw_back(c)
         if S.walker:
             wf = S.walker_from
             if wf:
@@ -1811,6 +1821,13 @@ class Renderer:
             self._hand_cache[key] = img
         c.blit(img, (int((self.W - w) / 2), int((self.H - h) / 2)))
 
+    def draw_back(self, c):
+        if not S.back_player:
+            return
+        h = self.H * 0.96
+        w = h * 540 / 960
+        draw_screen_video(c, S.back_player, ((self.W - w) / 2, (self.H - h) / 2, w, h), inner=0.65)
+
     def draw_hand(self, c):
         if not S.hand or not S.hand_player:
             return
@@ -1928,6 +1945,7 @@ KEYS = []
 
 
 class State:
+    back_player = None
     clown_help_seen = False
     cont_row = None
     slider_drag = None
@@ -2003,12 +2021,9 @@ QUESTIONS = [
     ("Do you like birthday parties?", "Everyone likes parties. Think again."),
     ("Is anyone else home tonight?", "Good. Then no one will hear."),
     ("Did you have an imaginary friend when you were little?", "Sometimes people lie when it makes them uncomfortable."),
-    ("Did your friend ever have a name?", "He remembers his name. Do you?"),
-    ("Did your friend make you laugh?", "That's not what he told us."),
     ("Did anyone else ever see your friend?", "Someone did."),
     ("Did your friend ever ask you to keep a secret?", "You kept it very well."),
     ("Did you ever say goodbye to your friend?", "He's still waiting for you to say it."),
-    ("Do you think your friend is still waiting for you?", "Think again."),
 ]
 NO_REPLY_MS = 5000
 
@@ -2068,12 +2083,9 @@ def stage_questions():
 
 ACTIONS = [
     dict(text="Your friend is whispering to you.", volume=True),
-    dict(text="Wave hello to your friend.", hold="Keep waving.", secs=5),
     dict(text="Close your eyes and count to ten. Your friend will hide.", eyes=True),
     dict(text="Bring your favorite toy and show it to your friend.", done="Press DONE when you are back."),
-    dict(text="Your friend is standing behind you. Turn around and say hello.", hold="Keep looking.", secs=4),
     dict(text="Put your hand on the screen. Your friend wants to hold it.", hold="Do not move it.", secs=11, hand=True),
-    dict(text="Be very quiet. Your friend is sleeping.", hold="Do not make a sound.", secs=8),
 ]
 
 
@@ -2131,19 +2143,35 @@ def hand_slam():
     S.shake_until = now_ms() + 350
 
 
+SEE_YOU_GAP = 0.9
+SEE_YOU_GAIN = 0.35
+BACK_SECS = 4.9
+DARK_MS = 4500
+
+
 def eyes_closed(sub):
     sub.text = "Keep them closed."
     yield 1500
     hide_panel()
     S.blackout = True
-    yield 2500
-    random.choice([cue_whisper, cue_knock])(0.7)
-    yield 3000
+    yield DARK_MS
+    if A.open_eyes:
+        play(A.open_eyes, 1.0)
+        yield int(A.open_eyes.get_length() * 1000) + 200
     S.blackout = False
-    S.flash_img = A.flash[0] if A.flash else None
-    S.flash_until = now_ms() + 320
-    show_panel([Text("Open your eyes.", "h2")])
-    yield 2000
+    if S.back_player in PLAYERS:
+        PLAYERS.remove(S.back_player)
+    S.back_player = Player(A.turn)
+    S.back_player.play()
+    loop = Voice(A.see_you, SEE_YOU_GAIN, loops=-1) if A.see_you else None
+    S.hear_loop = loop
+    yield int(BACK_SECS * 1000)
+    S.hear_loop = None
+    if loop:
+        loop.fade_out(0.15, 0.5)
+    if S.back_player in PLAYERS:
+        PLAYERS.remove(S.back_player)
+    S.back_player = None
 
 
 HEAR_SPLIT = 1.9
@@ -2221,7 +2249,8 @@ def stage_actions():
         q = Text("", "h2", eff=SHADOW)
         sub = Text("", "p", eff=SHADOW)
         row = Row([Button("DONE")], hidden=True)
-        elems = [q, sub, row]
+        eye = Eye()
+        elems = [eye, q, sub, row]
         show_panel(elems)
         yield from type_text(q, a["text"])
         yield 900
@@ -2236,6 +2265,8 @@ def stage_actions():
             for n in range(a["secs"], 0, -1):
                 sub.text = f"{a['hold']} {n}"
                 if a.get("hand") and n == a["secs"] - 2:
+                    if eye in elems:
+                        elems.remove(eye)
                     hand_start()
                     yield int(HAND_HIT * 1000)
                     hand_slam()
@@ -3067,6 +3098,9 @@ def return_to_menu():
     RUN.cond = None
     KEYS.clear()
     S.slider_drag = None
+    if S.back_player in PLAYERS:
+        PLAYERS.remove(S.back_player)
+    S.back_player = None
     if S.hear_loop:
         S.hear_loop.stop()
         S.hear_loop = None

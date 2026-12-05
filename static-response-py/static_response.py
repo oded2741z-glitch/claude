@@ -693,8 +693,7 @@ class Assets:
             arr = sound_array(snd)
             if arr.ndim == 1:
                 arr = np.stack([arr, arr], axis=1)
-            gap = np.zeros((int(SEE_YOU_GAP * SR), arr.shape[1]), dtype=arr.dtype)
-            self.see_you = to_sound(np.concatenate([arr, gap]))
+            self.see_you = to_sound(arr)
         self._load_tinnitus()
         self._load_knife()
         if DEMO:
@@ -2143,7 +2142,6 @@ def hand_slam():
     S.shake_until = now_ms() + 350
 
 
-SEE_YOU_GAP = 0.9
 SEE_YOU_GAIN = 0.35
 BACK_SECS = 4.9
 DARK_MS = 4500
@@ -2163,12 +2161,9 @@ def eyes_closed(sub):
         PLAYERS.remove(S.back_player)
     S.back_player = Player(A.turn)
     S.back_player.play()
-    loop = Voice(A.see_you, SEE_YOU_GAIN, loops=-1) if A.see_you else None
-    S.hear_loop = loop
+    if A.see_you:
+        play(A.see_you, SEE_YOU_GAIN)
     yield int(BACK_SECS * 1000)
-    S.hear_loop = None
-    if loop:
-        loop.fade_out(0.15, 0.5)
     if S.back_player in PLAYERS:
         PLAYERS.remove(S.back_player)
     S.back_player = None
@@ -2660,13 +2655,31 @@ def pick_change(gl, hour):
     return random.choice(avail) if avail else None
 
 
+TV_BY_HOUR = [
+    [3, 4, 5],
+    [3, 4, 5, 6, 8, 10],
+    [3, 4, 5, 6, 8, 10, 7, 14],
+    [3, 4, 5, 6, 8, 10, 7, 14, 9, 12, 13],
+    [5, 6, 8, 10, 7, 14, 9, 12, 13, 11],
+    [5, 6, 8, 10, 7, 14, 9, 12, 13, 11, 15, 1, 2],
+    [5, 6, 8, 10, 7, 14, 9, 12, 13, 11, 15, 1, 2],
+]
+
+
+def tv_pool(gl):
+    hour = min(NIGHT_HOURS - 1, gl.get("hour_base", 0) + int(gl["t"] / gl["hour_len"]))
+    pool = [f"tv_show{n}" for n in TV_BY_HOUR[min(hour, len(TV_BY_HOUR) - 1)]]
+    return [k for k in pool if k in A.tv_shows] or A.tv_shows
+
+
 def glass_set_tv_clip(gl, name):
     pl = gl["tv_player"]
     if name == "tv_show":
         cur = gl["tv_name"]
-        if cur in A.tv_shows and not pl.ended:
+        pool = tv_pool(gl)
+        if cur in pool and not pl.ended:
             return
-        name = random.choice([k for k in A.tv_shows if k != cur] or A.tv_shows)
+        name = random.choice([k for k in pool if k != cur] or pool)
         pl.loop = False
     else:
         if gl["tv_name"] == name:

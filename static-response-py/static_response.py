@@ -699,7 +699,7 @@ class Assets:
         if DEMO:
             self._load_runsteps()
             self.faces = []
-            self.music_box = load_sound("tv_music.wav") or make_music_box()
+            self.music_box = make_music_box()
             self.room_empty = None
             self.tv_set = read_optional("tv_set.jpg")
             self.intro = Clip("intro.mp4", 1.1)
@@ -720,7 +720,7 @@ class Assets:
         self.peek = {"flash": (css_filter(read_rgb("family.jpg"), ("gray", 1), ("bright", 0.95), ("contrast", 1.4)), 0.9, 1.05),
                      "p3": (css_filter(read_rgb("story_end.jpg"), ("gray", 1), ("bright", 0.95), ("contrast", 1.2)), 1.0, 1.0)}
         self.narr = [load_sound("story1.wav"), load_sound("story2.wav")]
-        self.music_box = load_sound("tv_music.wav") or make_music_box()
+        self.music_box = make_music_box()
         self.room_empty = None
         self.tv_set = read_optional("tv_set.jpg")
         self._load_room()

@@ -2646,7 +2646,7 @@ def pick_change(gl, hour):
     if hour <= 1:
         pool = CHANGES_BOLD
     elif hour == 2:
-        pool = CHANGES_BOLD + CHANGES_SUBTLE + CHANGES_CLOWN
+        pool = CHANGES_BOLD + CHANGES_SUBTLE
     else:
         pool = CHANGES_SUBTLE + CHANGES_BOLD[:3] + CHANGES_CLOWN
     avail = [c for c in pool if c in A.changes and c != gl.get("last_change")]

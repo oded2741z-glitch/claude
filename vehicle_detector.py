@@ -10,6 +10,23 @@ if getattr(sys, "frozen", False):
 else:
     APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
+if getattr(sys, "frozen", False):
+    import types
+
+    os.environ["TORCHDYNAMO_DISABLE"] = "1"
+
+    class _DummyModule(types.ModuleType):
+        __all__ = []
+
+        def __getattr__(self, name):
+            if name.startswith("__") and name.endswith("__"):
+                raise AttributeError(name)
+            sub = _DummyModule(f"{self.__name__}.{name}")
+            setattr(self, name, sub)
+            return sub
+
+    sys.modules.setdefault("torch._numpy", _DummyModule("torch._numpy"))
+
 import queue
 import threading
 import traceback

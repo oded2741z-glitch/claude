@@ -2872,22 +2872,24 @@ def titled(title, gen_fn):
     return run
 
 
-def clown_before(h):
+def clown_before(h, announce=True):
     def run():
+        write_save("clown", h)
+        if announce:
+            show_panel([Text("PROGRESS SAVED", "h2")])
+            yield 1800
+            hide_panel()
+            yield 600
         ok = yield from stage_clown()
-        write_save("hour", h)
-        show_panel([Text("PROGRESS SAVED", "h2")])
-        yield 1800
-        hide_panel()
         return ok
     return run
 
 
-def night_segments(first=0, part="clown"):
+def night_segments(first=0, part="clown", resume=False):
     segs = []
     for h in range(first, NIGHT_HOURS):
         if not (h == first and part == "hour"):
-            segs.append(("CLOWN GAME", clown_before(h)))
+            segs.append(("CLOWN GAME", clown_before(h, not (resume and h == first))))
         segs.append((hour_label(h), (lambda h=h: play_hour(h, h == 0))))
     segs.append(("STORY", stage_story))
     return segs
@@ -2904,7 +2906,7 @@ def continue_segments():
         return night_segments(0)
     if d["part"] == "story":
         return [("STORY", stage_story)]
-    return night_segments(d["hour"], d["part"])
+    return night_segments(d["hour"], d["part"], resume=True)
 
 
 SEGMENTS = build_segments()
@@ -2947,7 +2949,9 @@ def begin(segments, finish):
             S.blackout = True
             yield 5000
             S.blackout = False
-    finish()
+    after = finish()
+    if after is not None:
+        yield from after
 
 
 def new_game():
@@ -2972,15 +2976,22 @@ def test_segment(label):
     RUN.start(begin([seg], show_intro))
 
 
+END_MS = 6000
+
+
 def game_complete():
+    return end_then_menu()
+
+
+def end_then_menu():
     show_end()
+    yield END_MS
+    return_to_menu()
 
 
 def show_end():
     show_panel([Text("NOBODY CAME", "h1", color=BLOOD, eff=("glow", BLOOD, 0.5, 12)),
-                Text("THANK YOU FOR PLAYING", color=DIM),
-                Row([Button("PLAY AGAIN", new_game)], glitch=False),
-                exit_row()])
+                Text("THANK YOU FOR PLAYING", color=DIM)])
 
 
 DEMO_ROUNDS = 3

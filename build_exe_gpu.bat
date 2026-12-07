@@ -15,7 +15,7 @@ if not exist "%ENV%\ready.txt" (
 "%PY%" -c "import torch; print('PyTorch', torch.__version__, '- CUDA available:', torch.cuda.is_available())"
 
 echo Building Vehicle Detector (GPU)...
-"%PY%" -m PyInstaller --clean --noconfirm --onedir --windowed --name "VehicleDetectorGPU" --collect-all torch --collect-all torchvision --collect-all rfdetr --collect-all trackers --collect-all supervision --collect-all transformers --exclude-module kernels --exclude-module sklearn --exclude-module polars --exclude-module _polars_runtime_32 --exclude-module pygame --exclude-module nltk --exclude-module pytest --exclude-module torchaudio --exclude-module tensorflow --exclude-module sqlalchemy --exclude-module fastapi --exclude-module uvicorn --exclude-module boto3 --exclude-module botocore vehicle_detector.py
+"%PY%" -m PyInstaller --clean --noconfirm --onedir --console --name "VehicleDetectorGPU" --collect-all torch --collect-all torchvision --collect-all rfdetr --collect-all trackers --collect-all supervision --collect-all transformers --exclude-module kernels --exclude-module sklearn --exclude-module polars --exclude-module _polars_runtime_32 --exclude-module pygame --exclude-module nltk --exclude-module pytest --exclude-module torchaudio --exclude-module tensorflow --exclude-module sqlalchemy --exclude-module fastapi --exclude-module uvicorn --exclude-module boto3 --exclude-module botocore vehicle_detector.py
 if errorlevel 1 goto :fail
 
 if exist "rf-detr-medium.pth" copy /y "rf-detr-medium.pth" "dist\VehicleDetectorGPU\" >nul

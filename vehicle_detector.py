@@ -28,6 +28,7 @@ if getattr(sys, "frozen", False):
     sys.modules.setdefault("torch._numpy", _DummyModule("torch._numpy"))
 
 import queue
+import socket
 import threading
 import time
 import traceback
@@ -55,6 +56,8 @@ DEFAULT_FOV = 70.0
 VEHICLE_WIDTHS = {"car": 1.8, "truck": 2.5}
 LOST_GRACE_SECONDS = 1.0
 TRACK_MEMORY_SECONDS = 10.0
+UDP_HOST = "127.0.0.1"
+UDP_PORT = 5005
 
 
 class VehicleDetectorApp:
@@ -83,6 +86,7 @@ class VehicleDetectorApp:
         self.last_tracks = []
         self.locked_id = None
         self.fov = DEFAULT_FOV
+        self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
         self._build_ui()
         self.root.update_idletasks()
@@ -466,6 +470,24 @@ class VehicleDetectorApp:
                 shared["items"] = items
                 shared["result_index"] = frame_index
             self.last_tracks = [(tid, box) for tid, box, _, _ in items if tid >= 0]
+            self._report_target(items, rgb.shape[1])
+
+    def _report_target(self, items, frame_width):
+        locked = self.locked_id
+        if locked is None:
+            return
+        target = next((it for it in items if it[0] == locked), None)
+        if target is None:
+            return
+        _, box, name, _ = target
+        x = int((box[0] + box[2]) / 2)
+        y = int((box[1] + box[3]) / 2)
+        distance = self._distance(box, name, frame_width)
+        print(f"X={x} Y={y} D={distance:.1f}m", flush=True)
+        try:
+            self.udp.sendto(f"{x},{y},{distance:.1f}".encode("ascii"), (UDP_HOST, UDP_PORT))
+        except OSError:
+            pass
 
     @staticmethod
     def _draw_box(img, box, label, color):

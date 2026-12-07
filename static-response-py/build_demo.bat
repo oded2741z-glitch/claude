@@ -2,7 +2,7 @@
 cd /d "%~dp0"
 python -m pip install --upgrade pyinstaller pygame opencv-python numpy
 if errorlevel 1 goto fail
-python -m PyInstaller --noconfirm --clean --windowed --name NobodyCameDemo ^
+python -m PyInstaller --noconfirm --clean --windowed --name NobodyCameDemo --icon "icon.ico" ^
  --add-data "fonts;fonts" ^
  --add-data "img\loading.mp4;img" ^
  --add-data "img\intro.mp4;img" ^

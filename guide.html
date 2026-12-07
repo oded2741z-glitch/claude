@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#f9fafb">
+<title>Tranig Studio – מדריך שימוש</title>
+<meta name="description" content="מדריך שימוש מלא ל-Tranig Studio: סימון תמונות, חילוץ פריימים מווידאו, אימון RF-DETR וסימון אוטומטי.">
+<meta property="og:title" content="Tranig Studio – מדריך שימוש">
+<meta property="og:description" content="מדריך שימוש מלא ל-Tranig Studio: סימון תמונות, חילוץ פריימים מווידאו, אימון RF-DETR וסימון אוטומטי.">
+<meta property="og:type" content="website">
+<style>
+:root {
+  --primary-accent: #2563eb;
+  --primary-hover:  #1d4ed8;
+  --bg-light:       #f9fafb;
+  --text-dark:      #111827;
+  --text-gray:      #64748b;
+  --border-color:   #e2e8f0;
+}
+* { margin:0; padding:0; box-sizing:border-box; font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+body { background:var(--bg-light); color:var(--text-dark); min-height:100vh; display:flex; flex-direction:column; overflow-x:hidden; }
+header { padding:1.5rem 6%; background:#ffffff; border-bottom:1px solid var(--border-color); }
+.logo-text { font-weight:800; font-size:1.5rem; letter-spacing:-0.5px; color:var(--text-dark); text-decoration:none; }
+.logo-accent { color:var(--primary-accent); }
+main { flex:1; max-width:800px; margin:3rem auto; padding:3rem; background:#ffffff; border-radius:12px; box-shadow:0 10px 25px rgba(0,0,0,0.05); border:1px solid #f1f5f9; width:100%; }
+h1 { font-size:2.2rem; letter-spacing:-1px; margin-bottom:0.5rem; color:var(--text-dark); }
+.effective-date { display:block; color:var(--text-gray); font-size:0.9rem; margin-bottom:2rem; padding-bottom:1rem; border-bottom:1px solid var(--border-color); }
+h2 { font-size:1.5rem; letter-spacing:-0.5px; margin:3rem 0 1rem; padding-top:2rem; border-top:1px solid var(--border-color); color:var(--text-dark); }
+h3 { font-size:1.25rem; margin:2rem 0 1rem; color:var(--text-dark); }
+p, ul, ol { color:#475569; font-size:1.05rem; line-height:1.6; margin-bottom:1rem; }
+ul, ol { padding-right:1.5rem; }
+li { margin-bottom:0.5rem; }
+a { color:var(--primary-accent); font-weight:500; text-decoration:none; }
+a:hover { text-decoration:underline; }
+code, .ui { direction:ltr; unicode-bidi:isolate; font-family:Consolas, "SF Mono", Menlo, monospace; font-size:0.92em; background:#f8fafc; border:1px solid var(--border-color); border-radius:4px; padding:0.05rem 0.35rem; color:var(--text-dark); }
+.ui { font-family:inherit; font-weight:700; white-space:nowrap; }
+pre { direction:ltr; text-align:left; background:#f8fafc; border:1px solid var(--border-color); border-radius:8px; padding:1rem 1.25rem; margin:0 0 1rem; overflow-x:auto; font-family:Consolas, "SF Mono", Menlo, monospace; font-size:0.9rem; line-height:1.55; color:var(--text-dark); }
+.callout-box { background:#f8fafc; border-right:4px solid #64748b; padding:1.5rem; margin:2rem 0; font-weight:600; font-size:0.95rem; color:#1e293b; line-height:1.6; }
+.toc { background:#f8fafc; border:1px solid var(--border-color); border-radius:12px; padding:1.5rem 2rem; margin-bottom:1rem; }
+.toc .section-label { font-size:0.75rem; font-weight:700; letter-spacing:2px; text-transform:uppercase; color:var(--text-gray); margin-bottom:0.75rem; }
+.toc ol { margin-bottom:0; }
+table { width:100%; border-collapse:collapse; margin:0 0 1.5rem; font-size:0.98rem; }
+th, td { text-align:right; padding:0.6rem 0.75rem; border-bottom:1px solid var(--border-color); color:#475569; vertical-align:top; }
+th { color:var(--text-dark); font-weight:700; background:#f8fafc; }
+footer { padding:2rem 6%; border-top:1px solid var(--border-color); text-align:center; color:var(--text-gray); font-size:0.9rem; background:transparent; }
+@media (max-width:768px) { main { margin:1.5rem; padding:1.5rem; width:auto; } h1 { font-size:1.8rem; } }
+</style>
+</head>
+<body>
+
+<header>
+  <a href="guide.html" class="logo-text">Tranig<span class="logo-accent">Studio</span></a>
+</header>
+
+<main>
+  <h1>מדריך שימוש</h1>
+  <span class="effective-date">Tranig Studio · גרסת RF-DETR · דצמבר 2026</span>
+
+  <p>Tranig Studio היא תוכנה לבניית מודל שמזהה אובייקטים בתמונות. בתוכנה מסמנים את האובייקטים בתמונות, מאמנים עליהן מודל RF-DETR, בודקים אותו ונותנים לו לסמן לבד תמונות חדשות.</p>
+
+  <div class="toc">
+    <div class="section-label">תוכן העניינים</div>
+    <ol>
+      <li><a href="#flow">תהליך העבודה בקצרה</a></li>
+      <li><a href="#requirements">דרישות</a></li>
+      <li><a href="#setup">הפעלה ראשונה: סביבה והתקנה</a></li>
+      <li><a href="#window">החלון הראשי</a></li>
+      <li><a href="#folders">מבנה התיקיות</a></li>
+      <li><a href="#vision">לשונית Vision Studio – סימון תמונות</a></li>
+      <li><a href="#video">לשונית Video Studio – פריימים מווידאו</a></li>
+      <li><a href="#training">לשונית Training Studio – אימון RF-DETR</a></li>
+      <li><a href="#auto">לשונית Auto-Labeling Studio – סימון אוטומטי</a></li>
+      <li><a href="#run">הרצת המודל עם run_rfdetr.py</a></li>
+      <li><a href="#troubleshooting">פתרון בעיות</a></li>
+    </ol>
+  </div>
+
+  <h2 id="flow">1. תהליך העבודה בקצרה</h2>
+  <ol>
+    <li>יוצרים סביבת פייתון ומתקינים את הספריות (פעם אחת).</li>
+    <li>מכניסים תמונות לתיקייה <code>my_dataset/images</code>, או מחלצים פריימים מסרטון.</li>
+    <li>מסמנים מלבנים סביב האובייקטים ונותנים לכל אחד תגית (Tag).</li>
+    <li>מאמנים מודל RF-DETR בלשונית Training Studio.</li>
+    <li>בודקים את המודל על תמונה.</li>
+    <li>נותנים למודל לסמן את שאר התמונות, מתקנים ידנית, ומאמנים שוב.</li>
+  </ol>
+
+  <h2 id="requirements">2. דרישות</h2>
+  <ul>
+    <li><strong>Python 3.10 ומעלה</strong>, כולל tkinter (בהתקנה הרגילה של Windows הוא כלול).</li>
+    <li><strong>כרטיס מסך NVIDIA</strong> מומלץ מאוד. בלי כרטיס מסך האימון ירוץ על המעבד, וזה איטי מאוד.</li>
+    <li><strong>חיבור לאינטרנט</strong> בהתקנה ובאימון הראשון של כל גודל מודל, כדי להוריד את המשקולות המאומנות מראש.</li>
+    <li><strong>Pillow ו-OpenCV בפייתון שמריץ את התוכנה עצמה.</strong> התוכנה מציגה תמונות עם Pillow ומחלצת פריימים מווידאו עם OpenCV. הכפתור <span class="ui">Install Requirements</span> מתקין רק בסביבה הנפרדת, ולא בפייתון שמריץ את התוכנה. לכן, לפני ההפעלה הראשונה, כדאי להריץ פעם אחת:</li>
+  </ul>
+  <pre>pip install pillow opencv-python</pre>
+
+  <h2 id="setup">3. הפעלה ראשונה: סביבה והתקנה</h2>
+  <p>מפעילים את התוכנה מהתיקייה שבה נמצא הקובץ:</p>
+  <pre>python Tranig.py</pre>
+  <p>כל הקבצים והתיקיות נוצרים בתיקייה שממנה הופעלה התוכנה. גם הקובץ הזה, <code>guide.html</code>, צריך להיות שם כדי שכפתור <span class="ui">Help</span> יפתח אותו.</p>
+  <p>בלשונית Vision Studio, באזור <span class="ui">Environment Setup</span>, לוחצים לפי הסדר:</p>
+  <ol>
+    <li><span class="ui">Create Environment &amp; Folders</span> – יוצר סביבת פייתון בשם <code>venv</code>, את התיקיות <code>my_dataset/images</code> ו-<code>my_dataset/labels</code>, את <code>data.yaml</code> ואת קובץ הדוגמה <code>run_rfdetr.py</code>.</li>
+    <li><span class="ui">Activate Environment</span> – הכפתור נצבע בירוק והסטטוס מראה <code>Activated</code>. צריך ללחוץ עליו <strong>בכל פתיחה של התוכנה</strong>.</li>
+    <li><span class="ui">Install Requirements</span> – מתקין לסביבה את <code>torch</code>, <code>torchvision</code> (גרסת CUDA 11.8), <code>rfdetr[train]</code> ו-<code>opencv-python</code>. ההתקנה לוקחת כמה דקות, וההתקדמות מופיעה בחלון הפלט.</li>
+    <li><span class="ui">Check GPU / CUDA</span> – בודק אם כרטיס המסך זמין. אם מופיע <code>CUDA Available: True</code>, האימון ירוץ על כרטיס המסך.</li>
+  </ol>
+  <p>כדי להשתמש בסביבה שנמצאת בתיקייה אחרת, לוחצים <span class="ui">Set Env Path</span> ובוחרים את התיקייה. הבחירה נשמרת בקובץ <code>settings.txt</code>. הכפתור <span class="ui">Open Env Folder</span> פותח את תיקיית הסביבה.</p>
+
+  <h2 id="window">4. החלון הראשי</h2>
+  <ul>
+    <li>גוררים את החלון בעזרת הפס העליון, שבו מופיע השם Tranig Studio.</li>
+    <li><span class="ui">F4</span> מסתיר את החלון. בפינה הימנית התחתונה של המסך נשאר ריבוע קטן עם הכיתוב <code>oT</code>. לחיצה עליו, או F4 נוסף, מחזירים את החלון.</li>
+    <li><span class="ui">Quit</span> סוגר את התוכנה ועוצר תהליך שרץ ברקע, למשל אימון.</li>
+    <li>שורת הסטטוס, ליד <span class="ui">Activate Environment</span>, מראה מה קרה בפעולה האחרונה, כולל הודעות שגיאה.</li>
+    <li>רק פעולה אחת יכולה לרוץ ברקע בכל רגע. אם מופיע <code>Another process is already running</code>, מחכים שהפעולה הקודמת תסתיים.</li>
+  </ul>
+
+  <h2 id="folders">5. מבנה התיקיות</h2>
+  <pre>my_dataset/
+  images/          התמונות
+  labels/          קובץ txt אחד לכל תמונה מסומנת
+data.yaml          רשימת התגיות של my_dataset
+run_rfdetr.py      סקריפט להרצת המודל על תמונה
+rfdetr_dataset/    נוצרת מחדש בכל אימון (train / valid)
+rfdetr_output/     המודל המאומן ותוצאות האימון
+venv/              סביבת הפייתון</pre>
+  <p>לכל תמונה מסומנת יש קובץ <code>txt</code> עם אותו שם בתיקייה <code>labels</code>. כל שורה בו היא מלבן אחד: מספר התגית, מרכז המלבן, רוחבו וגובהו, כולם ביחס לגודל התמונה (בין 0 ל-1). מספר התגית הוא המיקום שלה ברשימה: התגית הראשונה היא 0, השנייה היא 1, וכן הלאה.</p>
+
+  <h2 id="vision">6. לשונית Vision Studio – סימון תמונות</h2>
+  <h3>טעינת תמונות</h3>
+  <ol>
+    <li>מעתיקים תמונות (<code>png</code>, <code>jpg</code>, <code>jpeg</code>) לתיקייה <code>my_dataset/images</code>. הכפתור <span class="ui">Open Images Folder</span> פותח אותה.</li>
+    <li>לוחצים <span class="ui">Load Dataset Images</span>. התמונה הראשונה מופיעה, והמונה מראה למשל <code>1 / 120</code>.</li>
+    <li>עוברים בין התמונות עם <span class="ui">Prev</span> ו-<span class="ui">Next</span>.</li>
+  </ol>
+  <h3>סימון</h3>
+  <ol>
+    <li>בוחרים תגית ברשימה <span class="ui">Tag</span>, או מקלידים שם חדש.</li>
+    <li>גוררים עם העכבר מלבן סביב האובייקט. המלבן נשמר מיד.</li>
+    <li>תגית חדשה נוספת אוטומטית לסוף הרשימה ונשמרת ב-<code>data.yaml</code>.</li>
+  </ol>
+  <ul>
+    <li><span class="ui">Clear Labels</span> מוחק את כל המלבנים של התמונה הנוכחית.</li>
+    <li><span class="ui">Delete Image</span> מוחק את התמונה ואת קובץ התגיות שלה, אחרי אישור.</li>
+    <li>מלבן קטן מ-5 פיקסלים לא נשמר.</li>
+  </ul>
+  <div class="callout-box">אין לשנות את סדר התגיות ב-data.yaml אחרי שהתחלתם לסמן. כל תגית נשמרת כמספר לפי המיקום שלה, ושינוי הסדר יחליף בין השמות של הסימונים שכבר קיימים.</div>
+  <h3>עורך הקוד וחלון הפלט</h3>
+  <p>בצד שמאל יש עורך קוד, ומתחתיו חלון פלט שמציג את ההתקדמות של כל הפעולות שרצות ברקע (התקנה, אימון, סימון אוטומטי וכו'). הכפתורים <span class="ui">Load run_rfdetr.py</span> ו-<span class="ui">Run run_rfdetr.py</span> טוענים ומריצים את סקריפט ההרצה, ו-<span class="ui">Save Code</span> שומר שינויים שעשיתם בעורך. פרטים בסעיף <a href="#run">10</a>.</p>
+
+  <h2 id="video">7. לשונית Video Studio – פריימים מווידאו</h2>
+  <h3>חילוץ פריימים</h3>
+  <ol>
+    <li><span class="ui">Select Video</span> – בוחרים קובץ <code>mp4</code>, <code>avi</code>, <code>mov</code> או <code>mkv</code>.</li>
+    <li><span class="ui">New Folder</span> – שם התיקייה החדשה שתיווצר, למשל <code>video_dataset</code>.</li>
+    <li><span class="ui">Interval (sec)</span> – כל כמה שניות לשמור פריים. למשל <code>1.0</code> שומר פריים אחד בכל שנייה.</li>
+    <li><span class="ui">Extract Frames</span> – הפריימים נשמרים בתיקייה <code>&lt;New Folder&gt;/images</code> ונטענים מיד לסימון.</li>
+  </ol>
+  <h3>סימון ועריכה</h3>
+  <ul>
+    <li><span class="ui">Load Dataset Folder</span> טוען תיקייה קיימת. התיקייה חייבת להכיל תת-תיקייה בשם <code>images</code>.</li>
+    <li><span class="ui">Mode: DRAW</span> – גוררים מלבן חדש. התגית שלו היא זו שמופיעה ב-<span class="ui">Active Tag</span>.</li>
+    <li><span class="ui">Mode: EDIT</span> – לוחצים על מלבן כדי לבחור אותו, גוררים אותו כדי להזיז, וגוררים את הריבועים הלבנים בפינות כדי לשנות גודל.</li>
+    <li><span class="ui">Update Tag (Edit)</span> משנה את התגית של המלבן הנבחר לזו שב-<span class="ui">Active Tag</span>.</li>
+    <li><span class="ui">Delete Box</span> מוחק את המלבן הנבחר. <span class="ui">Delete Image</span> מוחק את הפריים ואת התגיות שלו.</li>
+  </ul>
+  <p>רשימת התגיות של תיקיית וידאו נשמרת בקובץ <code>classes.txt</code> בתוך התיקייה, בנפרד מ-<code>my_dataset</code>. כדי לאמן עליה, בוחרים אותה בלשונית Training Studio עם <span class="ui">Select Dataset Folder</span>.</p>
+
+  <h2 id="training">8. לשונית Training Studio – אימון RF-DETR</h2>
+  <h3>שלב 1: Dataset</h3>
+  <ul>
+    <li><span class="ui">Use my_dataset</span> – מאמן על התיקייה <code>my_dataset</code>.</li>
+    <li><span class="ui">Select Dataset Folder</span> – מאמן על תיקייה אחרת, למשל תיקיית וידאו. התיקייה צריכה להכיל <code>images</code> ו-<code>labels</code>.</li>
+  </ul>
+  <p>אחרי הבחירה מופיעים מספר התגיות ושמותיהן. התוכנה קוראת אותם לפי הסדר הזה: מ-<code>classes.txt</code> בתוך התיקייה, אחר כך מ-<code>data.yaml</code> בתוך התיקייה או בתיקייה שמעליה. אם לא נמצא אף אחד מהם, השמות יהיו <code>class_0</code>, <code>class_1</code> וכו'.</p>
+
+  <h3>שלב 2: Training Configuration</h3>
+  <table>
+    <tr><th>שדה</th><th>משמעות</th><th>ברירת מחדל</th></tr>
+    <tr><td><span class="ui">Model Size</span></td><td>גודל המודל (פירוט בטבלה הבאה)</td><td>Medium</td></tr>
+    <tr><td><span class="ui">Epochs</span></td><td>כמה פעמים המודל עובר על כל תמונות האימון</td><td>50</td></tr>
+    <tr><td><span class="ui">Batch</span></td><td>כמה תמונות מעובדות יחד. מספר גבוה יותר צורך יותר זיכרון בכרטיס המסך</td><td>4</td></tr>
+    <tr><td><span class="ui">LR</span></td><td>קצב הלמידה. בדרך כלל אין צורך לשנות</td><td>0.0001</td></tr>
+    <tr><td><span class="ui">Train %</span></td><td>איזה אחוז מהתמונות ישמש לאימון. השאר משמש לבדיקה (valid)</td><td>80</td></tr>
+  </table>
+  <table>
+    <tr><th>גודל</th><th>מתי לבחור</th></tr>
+    <tr><td>Nano</td><td>הכי מהיר והכי קל. מתאים למחשב חלש או לבדיקה ראשונה</td></tr>
+    <tr><td>Small</td><td>איזון טוב בין מהירות לדיוק</td></tr>
+    <tr><td>Medium</td><td>ברירת המחדל. דיוק טוב, ודורש כרטיס מסך סביר</td></tr>
+    <tr><td>Large</td><td>הכי מדויק והכי איטי. דורש כרטיס מסך עם הרבה זיכרון</td></tr>
+  </table>
+
+  <h3>שלב 3: Start Training</h3>
+  <p>בלחיצה על <span class="ui">Start Training</span> התוכנה עוברת ללשונית Vision Studio ומציגה את ההתקדמות בחלון הפלט. מה קורה מאחורי הקלעים:</p>
+  <ol>
+    <li>התוכנה אוספת רק תמונות שיש להן קובץ תגיות לא ריק.</li>
+    <li>היא מערבבת אותן ומחלקת לפי <span class="ui">Train %</span> לתיקייה <code>rfdetr_dataset</code>, עם <code>train</code>, <code>valid</code> ו-<code>data.yaml</code>. התיקייה נמחקת ונבנית מחדש בכל אימון. התיקייה המקורית לא משתנה.</li>
+    <li>אחרי כל Epoch מופיעה בחלון הפלט טבלת תוצאות. המספר החשוב הוא <code>50:95</code> (mAP): ככל שהוא גבוה יותר, המודל מדויק יותר.</li>
+    <li>בסיום, המודל הטוב ביותר נשמר בקובץ <code>rfdetr_output/checkpoint_best_total.pth</code>.</li>
+  </ol>
+  <div class="callout-box">כל אימון חדש כותב לאותה תיקייה, rfdetr_output, ודורס את המודל הקודם. אם רוצים לשמור מודל, מעתיקים את checkpoint_best_total.pth למקום אחר לפני האימון הבא.</div>
+  <p>צריך לפחות 2 תמונות מסומנות: אחת לאימון ואחת לבדיקה. בפועל, כדי לקבל מודל שימושי צריך עשרות עד מאות תמונות מכל תגית.</p>
+
+  <h3>Test Model on Image</h3>
+  <p>בוחרים קובץ מודל <code>.pth</code> ותמונה. התוכנה מסמנת את התמונה, שומרת עותק עם המלבנים בשם <code>&lt;שם התמונה&gt;_pred.jpg</code> לצד המקורית, ופותחת אותו. מופיעים רק זיהויים עם ביטחון של 50% ומעלה.</p>
+
+  <h2 id="auto">9. לשונית Auto-Labeling Studio – סימון אוטומטי</h2>
+  <ol>
+    <li><span class="ui">Select Trained Model</span> – בוחרים קובץ <code>.pth</code>, בדרך כלל <code>rfdetr_output/checkpoint_best_total.pth</code>.</li>
+    <li><span class="ui">Min Conf %</span> – הביטחון המינימלי של זיהוי שיישמר. ערך גבוה נותן פחות סימונים שגויים, אבל גם מפספס יותר אובייקטים. ברירת המחדל היא 50.</li>
+    <li><span class="ui">Start Auto-Labeling</span> – המודל עובר על כל התמונות ב-<code>my_dataset/images</code> שעדיין אין להן קובץ תגיות, ויוצר להן אחד. תמונות שכבר סומנו לא משתנות, ותמונה שלא זוהה בה כלום נשארת בלי קובץ.</li>
+  </ol>
+  <p>באזור <span class="ui">2. Review &amp; Edit Labels</span> עוברים על התוצאות. הכפתורים עובדים כמו ב-Vision Studio, ואפשר להוסיף מלבנים חסרים או למחוק סימון שגוי עם <span class="ui">Clear Current Image Labels</span> ולסמן מחדש.</p>
+  <p>שיטת עבודה מומלצת: מסמנים ידנית חלק קטן מהתמונות, מאמנים, מריצים סימון אוטומטי על השאר, מתקנים ומאמנים שוב. בכל סבב המודל משתפר.</p>
+  <div class="callout-box">הסימון האוטומטי שומר את מספרי התגיות לפי הסדר שהיה בזמן האימון. אם רשימת התגיות השתנתה מאז, צריך לאמן מחדש לפני שמריצים סימון אוטומטי.</div>
+
+  <h2 id="run">10. הרצת המודל עם run_rfdetr.py</h2>
+  <p>הקובץ <code>run_rfdetr.py</code> הוא דוגמה קצרה להרצת המודל מחוץ לממשק. טוענים אותו עם <span class="ui">Load run_rfdetr.py</span>, משנים את ארבע השורות בראשו לפי הצורך, לוחצים <span class="ui">Save Code</span> ואז <span class="ui">Run run_rfdetr.py</span>:</p>
+  <pre>MODEL_PATH = 'rfdetr_output/checkpoint_best_total.pth'
+IMAGE_PATH = 'test.jpg'
+OUT_PATH = 'test_pred.jpg'
+THRESHOLD = 0.5</pre>
+  <ul>
+    <li><code>MODEL_PATH</code> – קובץ המודל.</li>
+    <li><code>IMAGE_PATH</code> – התמונה לבדיקה.</li>
+    <li><code>OUT_PATH</code> – לאן לשמור את התמונה עם המלבנים.</li>
+    <li><code>THRESHOLD</code> – ביטחון מינימלי, בין 0 ל-1.</li>
+  </ul>
+  <p>בחלון הפלט מופיעה שורה לכל זיהוי, עם התגית, אחוז הביטחון והמיקום.</p>
+
+  <h2 id="troubleshooting">11. פתרון בעיות</h2>
+  <table>
+    <tr><th>הודעה או תופעה</th><th>מה לעשות</th></tr>
+    <tr><td><code>Please activate environment first</code></td><td>ללחוץ <span class="ui">Activate Environment</span>. אם מופיע <code>Environment not found</code>, ליצור סביבה או לבחור אותה עם <span class="ui">Set Env Path</span>.</td></tr>
+    <tr><td><code>rfdetr not found</code></td><td>ללחוץ <span class="ui">Install Requirements</span> ולחכות לסיום ההתקנה.</td></tr>
+    <tr><td><code>CUDA Available: False</code></td><td>לעדכן את הדרייבר של כרטיס המסך ולהריץ שוב את <span class="ui">Install Requirements</span>. אפשר גם לאמן על המעבד, אבל זה איטי.</td></tr>
+    <tr><td><code>Not enough labeled images</code></td><td>לסמן לפחות 2 תמונות.</td></tr>
+    <tr><td><code>No classes found in dataset</code></td><td>אין בתיקייה אף קובץ תגיות. לסמן תמונות, או לבדוק שבחרתם את התיקייה הנכונה.</td></tr>
+    <tr><td>שגיאת זיכרון בזמן אימון (<code>out of memory</code>)</td><td>להקטין את <span class="ui">Batch</span>, למשל ל-2, או לבחור גודל מודל קטן יותר.</td></tr>
+    <tr><td>האימון הראשון נתקע או נכשל בהורדה</td><td>לבדוק את החיבור לאינטרנט. המשקולות המאומנות מראש יורדות פעם אחת לכל גודל מודל.</td></tr>
+    <tr><td><code>OpenCV not found</code> ב-Video Studio</td><td>להתקין <code>opencv-python</code> בפייתון שמריץ את התוכנה (ראו סעיף <a href="#requirements">2</a>) ולהפעיל את התוכנה מחדש.</td></tr>
+    <tr><td>המודל לא מזהה כלום</td><td>להוריד את <code>THRESHOLD</code> או את <span class="ui">Min Conf %</span>, להוסיף תמונות מסומנות, או להגדיל את מספר ה-Epochs.</td></tr>
+    <tr><td>כפתור Help לא פותח את המדריך</td><td>לוודא ש-<code>guide.html</code> נמצא בתיקייה שממנה הופעלה התוכנה.</td></tr>
+  </table>
+</main>
+
+<footer>© 2026 Tranig Studio. כל הזכויות שמורות.</footer>
+
+</body>
+</html>

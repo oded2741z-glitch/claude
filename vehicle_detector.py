@@ -29,6 +29,7 @@ if getattr(sys, "frozen", False):
 
 import queue
 import threading
+import time
 import traceback
 from datetime import datetime
 import tkinter as tk
@@ -353,42 +354,56 @@ class VehicleDetectorApp:
 
     def _process_video(self, path):
         cap = cv2.VideoCapture(path)
-        fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        if not fps or fps <= 1 or fps > 240:
+            fps = 30.0
         tracker = ByteTrackTracker(
             lost_track_buffer=int(fps * TRACK_MEMORY_SECONDS),
             frame_rate=fps,
             track_activation_threshold=THRESHOLD,
             high_conf_det_threshold=THRESHOLD,
         )
-        grace_frames = int(fps * LOST_GRACE_SECONDS)
+        shared = {"frame": None, "frame_index": 0, "result_index": -1, "items": [], "error": None}
+        mutex = threading.Lock()
+        wake = threading.Event()
+        done = threading.Event()
+        inference = threading.Thread(
+            target=self._inference_loop, args=(tracker, shared, mutex, wake, done), daemon=True,
+        )
+        inference.start()
+
+        frame_time = 1.0 / fps
+        start_time = time.perf_counter()
+        index = 0
         current_lock = None
         last_box = None
         last_name = ""
-        missing = 0
-        last_items = []
+        last_seen = -1
 
         while self.running:
             ok, frame = cap.read()
             if not ok:
                 break
+            with mutex:
+                shared["frame"] = frame
+                shared["frame_index"] = index
+                items = shared["items"]
+                result_index = shared["result_index"]
+                error = shared["error"]
+            wake.set()
+            if error:
+                self._post(None, f"Detection error: {error}")
+                break
+
             rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            detections = self.model.predict(Image.fromarray(rgb), threshold=THRESHOLD, include_source_image=False)
-            names = np.array([self.class_names.get(int(c), "") for c in detections.class_id])
-            mask = np.isin(names, list(TARGET_CLASSES)) if len(names) else np.zeros(0, dtype=bool)
-            tracked = tracker.update(detections[mask])
-
-            items = []
-            for box, class_id, conf, tid in zip(tracked.xyxy, tracked.class_id, tracked.confidence, tracked.tracker_id):
-                items.append((int(tid), box.copy(), self.class_names.get(int(class_id), ""), float(conf)))
-            previous = {tid: (box, name) for tid, box, name, _ in last_items if tid >= 0}
-            last_items = items
-            self.last_tracks = [(tid, box) for tid, box, _, _ in items if tid >= 0]
-
             locked = self.locked_id
             if locked != current_lock:
                 current_lock = locked
-                last_box, last_name = previous.get(locked, (None, ""))
-                missing = 0
+                found = next((it for it in items if it[0] == locked), None)
+                if found is not None:
+                    last_box, last_name, last_seen = found[1], found[2], result_index
+                else:
+                    last_box, last_name, last_seen = None, "", -1
 
             if locked is None:
                 counts = {key: 0 for key in TARGET_CLASSES}
@@ -399,22 +414,58 @@ class VehicleDetectorApp:
             else:
                 target = next((it for it in items if it[0] == locked), None)
                 if target is not None:
-                    _, last_box, last_name, conf = target
-                    missing = 0
+                    _, last_box, last_name, _ = target
+                    last_seen = result_index
+                    self._draw_box(rgb, last_box, self._distance_label(last_box, last_name, rgb.shape[1]), BOX_COLORS[last_name])
+                    text = f"Locked: {TARGET_CLASSES[last_name]} #{locked}"
+                elif last_box is not None and (result_index - last_seen) / fps <= LOST_GRACE_SECONDS:
                     self._draw_box(rgb, last_box, self._distance_label(last_box, last_name, rgb.shape[1]), BOX_COLORS[last_name])
                     text = f"Locked: {TARGET_CLASSES[last_name]} #{locked}"
                 else:
-                    missing += 1
-                    if last_box is not None and missing <= grace_frames:
-                        self._draw_box(rgb, last_box, self._distance_label(last_box, last_name, rgb.shape[1]), BOX_COLORS[last_name])
-                        text = f"Locked: {TARGET_CLASSES.get(last_name, 'Vehicle')} #{locked}"
-                    else:
-                        self._draw_banner(rgb, "Target lost")
-                        text = f"Target lost - searching for #{locked}"
+                    self._draw_banner(rgb, "Target lost")
+                    text = f"Target lost - searching for #{locked}"
             self._post(rgb, text)
+
+            index += 1
+            delay = start_time + index * frame_time - time.perf_counter()
+            if delay > 0:
+                time.sleep(delay)
+
+        done.set()
+        wake.set()
+        inference.join()
         cap.release()
         self.running = False
         self.video_finished = True
+
+    def _inference_loop(self, tracker, shared, mutex, wake, done):
+        while not done.is_set():
+            if not wake.wait(0.1):
+                continue
+            with mutex:
+                frame = shared["frame"]
+                frame_index = shared["frame_index"]
+                shared["frame"] = None
+                wake.clear()
+            if frame is None or done.is_set():
+                continue
+            try:
+                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                detections = self.model.predict(Image.fromarray(rgb), threshold=THRESHOLD, include_source_image=False)
+                names = np.array([self.class_names.get(int(c), "") for c in detections.class_id])
+                mask = np.isin(names, list(TARGET_CLASSES)) if len(names) else np.zeros(0, dtype=bool)
+                tracked = tracker.update(detections[mask])
+                items = []
+                for box, class_id, conf, tid in zip(tracked.xyxy, tracked.class_id, tracked.confidence, tracked.tracker_id):
+                    items.append((int(tid), box.copy(), self.class_names.get(int(class_id), ""), float(conf)))
+            except Exception as exc:
+                with mutex:
+                    shared["error"] = str(exc)[:120] or type(exc).__name__
+                return
+            with mutex:
+                shared["items"] = items
+                shared["result_index"] = frame_index
+            self.last_tracks = [(tid, box) for tid, box, _, _ in items if tid >= 0]
 
     @staticmethod
     def _draw_box(img, box, label, color):

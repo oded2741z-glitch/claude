@@ -2582,7 +2582,7 @@ def stage_clown(intro=True):
 
 TURN_TIME = 800
 TV_SCREEN = (0.4135, 0.284, 0.5835, 0.514)
-HOUR_LEN = (360.0, 420.0)
+HOUR_LEN = (300.0, 360.0)
 NIGHT_HOURS = 7
 CHANGES = ["W1", "D1", "C1", "B1", "S1", "S6", "S2", "S3", "S4", "S5", "H1", "T1", "K1", "U1", "R1", "N1", "L1", "X1"]
 CHANGES_BOLD = ["W1", "D1", "C1", "B1", "S1", "S6"]

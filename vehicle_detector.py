@@ -58,6 +58,10 @@ LOST_GRACE_SECONDS = 1.0
 TRACK_MEMORY_SECONDS = 10.0
 UDP_HOST = "127.0.0.1"
 UDP_PORT = 5005
+REID_MAX_COLOR_DISTANCE = 0.5
+REID_SIZE_RATIO = 2.0
+REID_BASE_RADIUS = 0.15
+REID_RADIUS_GROWTH = 0.1
 
 
 class VehicleDetectorApp:
@@ -86,6 +90,7 @@ class VehicleDetectorApp:
         self.last_tracks = []
         self.locked_id = None
         self.fov = DEFAULT_FOV
+        self.detect_every = 0
         self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
         self._build_ui()
@@ -170,6 +175,18 @@ class VehicleDetectorApp:
             font=("Segoe UI", 10),
         ).pack(side="left", ipady=5)
         tk.Label(toolbar, text="\u00b0", bg=BG_BAR, fg=FG_MUTED, font=("Segoe UI", 10)).pack(side="left", padx=(2, 0))
+
+        tk.Label(toolbar, text="Detect every", bg=BG_BAR, fg=FG_MUTED, font=("Segoe UI", 10)).pack(side="left", padx=(16, 4))
+        self.detect_var = tk.StringVar(value="Auto")
+        self.detect_var.trace_add("write", self._on_detect_change)
+        tk.Spinbox(
+            toolbar, textvariable=self.detect_var, values=["Auto"] + [str(n) for n in range(1, 31)],
+            width=5, justify="center", state="readonly", wrap=False,
+            bg=BG_BUTTON, fg=FG_TEXT, readonlybackground=BG_BUTTON, buttonbackground=BG_BUTTON,
+            relief="flat", bd=0, highlightthickness=1, highlightbackground=BG_BAR, highlightcolor=ACCENT,
+            font=("Segoe UI", 10),
+        ).pack(side="left", ipady=5)
+        tk.Label(toolbar, text="frames", bg=BG_BAR, fg=FG_MUTED, font=("Segoe UI", 10)).pack(side="left", padx=(4, 0))
         self._button(toolbar, "Quit", self.quit, fg=DANGER).pack(side="right", padx=4)
 
         self.canvas = tk.Canvas(
@@ -234,6 +251,10 @@ class VehicleDetectorApp:
         if best is not None:
             self.locked_id = best[1]
             self._update_buttons()
+
+    def _on_detect_change(self, *args):
+        value = self.detect_var.get()
+        self.detect_every = int(value) if value.isdigit() else 0
 
     def _on_fov_change(self, *args):
         try:
@@ -367,7 +388,7 @@ class VehicleDetectorApp:
             track_activation_threshold=THRESHOLD,
             high_conf_det_threshold=THRESHOLD,
         )
-        shared = {"frame": None, "frame_index": 0, "result_index": -1, "items": [], "error": None}
+        shared = {"frame": None, "frame_index": 0, "result_index": -1, "items": [], "error": None, "fps": fps}
         mutex = threading.Lock()
         wake = threading.Event()
         done = threading.Event()
@@ -388,9 +409,11 @@ class VehicleDetectorApp:
             ok, frame = cap.read()
             if not ok:
                 break
+            every = self.detect_every
             with mutex:
-                shared["frame"] = frame
-                shared["frame_index"] = index
+                if every <= 0 or index % every == 0:
+                    shared["frame"] = frame
+                    shared["frame_index"] = index
                 items = shared["items"]
                 result_index = shared["result_index"]
                 error = shared["error"]
@@ -443,6 +466,7 @@ class VehicleDetectorApp:
         self.video_finished = True
 
     def _inference_loop(self, tracker, shared, mutex, wake, done):
+        state = {"id": None, "hist": None, "box": None, "name": "", "seen": set(), "lost_since": None, "fps": shared["fps"]}
         while not done.is_set():
             if not wake.wait(0.1):
                 continue
@@ -469,8 +493,76 @@ class VehicleDetectorApp:
             with mutex:
                 shared["items"] = items
                 shared["result_index"] = frame_index
+            self._follow_target(rgb, items, frame_index, state)
             self.last_tracks = [(tid, box) for tid, box, _, _ in items if tid >= 0]
             self._report_target(items, rgb.shape[1])
+
+    @staticmethod
+    def _color_signature(rgb, box):
+        h, w = rgb.shape[:2]
+        x1, y1, x2, y2 = box
+        mx, my = (x2 - x1) * 0.15, (y2 - y1) * 0.15
+        x1, y1 = int(max(0, x1 + mx)), int(max(0, y1 + my))
+        x2, y2 = int(min(w, x2 - mx)), int(min(h, y2 - my))
+        if x2 - x1 < 2 or y2 - y1 < 2:
+            return None
+        hsv = cv2.cvtColor(np.ascontiguousarray(rgb[y1:y2, x1:x2]), cv2.COLOR_RGB2HSV)
+        hist = cv2.calcHist([hsv], [0, 1], None, [16, 8], [0, 180, 0, 256])
+        cv2.normalize(hist, hist, 1.0, 0.0, cv2.NORM_L1)
+        return hist
+
+    def _follow_target(self, rgb, items, frame_index, state):
+        locked = self.locked_id
+        if locked is None:
+            state.update(id=None, hist=None, box=None, name="", lost_since=None)
+            state["seen"] = set()
+            return
+        current_ids = {tid for tid, _, _, _ in items if tid >= 0}
+        target = next((it for it in items if it[0] == locked), None)
+        if locked != state["id"]:
+            if target is None:
+                return
+            state.update(id=locked, hist=self._color_signature(rgb, target[1]), lost_since=None)
+            state["seen"] = set()
+        if target is not None:
+            _, box, name, _ = target
+            hist = self._color_signature(rgb, box)
+            if hist is not None:
+                state["hist"] = hist if state["hist"] is None else cv2.addWeighted(state["hist"], 0.9, hist, 0.1, 0)
+            state.update(box=box, name=name, lost_since=None)
+            state["seen"] |= current_ids - {locked}
+            return
+        if state["box"] is None or state["hist"] is None:
+            return
+        if state["lost_since"] is None:
+            state["lost_since"] = frame_index
+        lost_seconds = (frame_index - state["lost_since"]) / state["fps"]
+        width = rgb.shape[1]
+        radius = REID_BASE_RADIUS + REID_RADIUS_GROWTH * lost_seconds
+        ox1, oy1, ox2, oy2 = state["box"]
+        ocx, ocy, ow = (ox1 + ox2) / 2, (oy1 + oy2) / 2, max(ox2 - ox1, 1.0)
+        best = None
+        for tid, box, name, _ in items:
+            if tid < 0 or tid in state["seen"] or name != state["name"]:
+                continue
+            ratio = max(box[2] - box[0], 1.0) / ow
+            if not (1 / REID_SIZE_RATIO <= ratio <= REID_SIZE_RATIO):
+                continue
+            distance = np.hypot((box[0] + box[2]) / 2 - ocx, (box[1] + box[3]) / 2 - ocy) / width
+            if distance > radius:
+                continue
+            hist = self._color_signature(rgb, box)
+            if hist is None:
+                continue
+            color = cv2.compareHist(state["hist"], hist, cv2.HISTCMP_BHATTACHARYYA)
+            if color > REID_MAX_COLOR_DISTANCE:
+                continue
+            score = color + 0.5 * distance + 0.5 * abs(np.log(ratio))
+            if best is None or score < best[0]:
+                best = (score, tid, box)
+        if best is not None and self.locked_id == locked:
+            self.locked_id = best[1]
+            state.update(id=best[1], box=best[2], lost_since=None)
 
     def _report_target(self, items, frame_width):
         locked = self.locked_id

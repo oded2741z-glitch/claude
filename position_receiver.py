@@ -5,7 +5,7 @@ import time
 HOST = "127.0.0.1"
 PORT = 5005
 STALE_SECONDS = 1.0
-LINE_WIDTH = 40
+LINE_WIDTH = 50
 
 
 def show(text):
@@ -30,10 +30,17 @@ def main():
                     last_update = None
                 continue
             try:
-                x, y, d = data.decode("ascii").strip().split(",")
-            except ValueError:
+                values = data.decode("ascii").strip().split(",")
+            except UnicodeDecodeError:
                 continue
-            show(f"X={x}  Y={y}  D={d}m")
+            if len(values) == 4:
+                x, y, d, az = values
+                show(f"X={x}  Y={y}  D={d}m  AZ={az}\u00b0")
+            elif len(values) == 3:
+                x, y, d = values
+                show(f"X={x}  Y={y}  D={d}m")
+            else:
+                continue
             last_update = time.monotonic()
     except KeyboardInterrupt:
         pass

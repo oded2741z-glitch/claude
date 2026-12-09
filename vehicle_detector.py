@@ -27,6 +27,7 @@ if getattr(sys, "frozen", False):
 
     sys.modules.setdefault("torch._numpy", _DummyModule("torch._numpy"))
 
+import configparser
 import queue
 import socket
 import threading
@@ -62,6 +63,8 @@ REID_MAX_COLOR_DISTANCE = 0.5
 REID_SIZE_RATIO = 2.0
 REID_BASE_RADIUS = 0.15
 REID_RADIUS_GROWTH = 0.1
+CONFIG_FILE = os.path.join(APP_DIR, "vehicle_detector.ini")
+CONFIG_DEFAULTS = {"crop_enabled": False, "crop_scale": 4.0, "crop_min": 640, "full_every": 0}
 
 
 class VehicleDetectorApp:
@@ -91,6 +94,7 @@ class VehicleDetectorApp:
         self.locked_id = None
         self.fov = DEFAULT_FOV
         self.detect_every = 0
+        self.config = self._load_config()
         self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
         self._build_ui()
@@ -106,12 +110,12 @@ class VehicleDetectorApp:
         self.root.iconphoto(True, icon)
         self._icon = icon
 
-    def _dark_title_bar(self):
+    def _dark_title_bar(self, window=None):
         if sys.platform != "win32":
             return
         try:
             import ctypes
-            hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id())
+            hwnd = ctypes.windll.user32.GetParent((window or self.root).winfo_id())
             value = ctypes.c_int(1)
             for attr in (20, 19):
                 if ctypes.windll.dwmapi.DwmSetWindowAttribute(
@@ -188,6 +192,7 @@ class VehicleDetectorApp:
         ).pack(side="left", ipady=5)
         tk.Label(toolbar, text="frames", bg=BG_BAR, fg=FG_MUTED, font=("Segoe UI", 10)).pack(side="left", padx=(4, 0))
         self._button(toolbar, "Quit", self.quit, fg=DANGER).pack(side="right", padx=4)
+        self._button(toolbar, "Config", self.open_config).pack(side="right", padx=4)
 
         self.canvas = tk.Canvas(
             self.root, bg=BG_PANEL, highlightthickness=1, highlightbackground=BG_BAR,
@@ -251,6 +256,137 @@ class VehicleDetectorApp:
         if best is not None:
             self.locked_id = best[1]
             self._update_buttons()
+
+    @staticmethod
+    def _load_config():
+        config = dict(CONFIG_DEFAULTS)
+        parser = configparser.ConfigParser()
+        try:
+            parser.read(CONFIG_FILE, encoding="utf-8")
+            section = parser["crop"] if parser.has_section("crop") else {}
+            if "crop_enabled" in section:
+                config["crop_enabled"] = parser.getboolean("crop", "crop_enabled")
+            if "crop_scale" in section:
+                config["crop_scale"] = min(max(parser.getfloat("crop", "crop_scale"), 1.5), 20.0)
+            if "crop_min" in section:
+                config["crop_min"] = min(max(parser.getint("crop", "crop_min"), 64), 8192)
+            if "full_every" in section:
+                config["full_every"] = min(max(parser.getint("crop", "full_every"), 0), 1000)
+        except (configparser.Error, ValueError):
+            return dict(CONFIG_DEFAULTS)
+        return config
+
+    def _save_config(self):
+        parser = configparser.ConfigParser()
+        parser["crop"] = {key: str(value) for key, value in self.config.items()}
+        try:
+            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+                parser.write(f)
+            return None
+        except OSError as exc:
+            return str(exc)
+
+    def open_config(self):
+        if getattr(self, "config_window", None) is not None and self.config_window.winfo_exists():
+            self.config_window.lift()
+            return
+        win = tk.Toplevel(self.root)
+        self.config_window = win
+        win.title("Config")
+        win.configure(bg=BG_BAR)
+        win.resizable(False, False)
+        win.transient(self.root)
+
+        panel = tk.Frame(win, bg=BG_PANEL, highlightthickness=1, highlightbackground=BG_BAR)
+        panel.pack(fill="both", expand=True, padx=8, pady=8)
+        tk.Label(panel, text="Config", bg=BG_PANEL, fg=ACCENT, font=("Segoe UI", 12, "bold")).grid(
+            row=0, column=0, columnspan=2, sticky="w", padx=12, pady=(10, 8),
+        )
+
+        crop_var = tk.BooleanVar(value=self.config["crop_enabled"])
+        tk.Checkbutton(
+            panel, text="Crop around target", variable=crop_var,
+            bg=BG_PANEL, fg=FG_TEXT, activebackground=BG_PANEL, activeforeground=ACCENT,
+            selectcolor=BG_BUTTON, highlightthickness=0, bd=0, font=("Segoe UI", 10), cursor="hand2",
+        ).grid(row=1, column=0, columnspan=2, sticky="w", padx=12, pady=4)
+
+        fields = [
+            ("Crop scale (x target size)", "crop_scale", f"{self.config['crop_scale']:g}"),
+            ("Min crop size (px)", "crop_min", str(self.config["crop_min"])),
+            ("Full frame every N detections (0 = off)", "full_every", str(self.config["full_every"])),
+        ]
+        variables = {}
+        for row, (label, key, value) in enumerate(fields, start=2):
+            tk.Label(panel, text=label, bg=BG_PANEL, fg=FG_MUTED, font=("Segoe UI", 10)).grid(
+                row=row, column=0, sticky="w", padx=12, pady=4,
+            )
+            var = tk.StringVar(value=value)
+            tk.Entry(
+                panel, textvariable=var, width=8, justify="center",
+                bg=BG_BUTTON, fg=FG_TEXT, insertbackground=FG_TEXT, relief="flat", bd=0,
+                highlightthickness=1, highlightbackground=BG_BAR, highlightcolor=ACCENT,
+                font=("Segoe UI", 10),
+            ).grid(row=row, column=1, sticky="e", padx=12, pady=4, ipady=4)
+            variables[key] = var
+
+        message = tk.Label(panel, text="", bg=BG_PANEL, fg=DANGER, font=("Segoe UI", 9))
+        message.grid(row=5, column=0, columnspan=2, sticky="w", padx=12)
+
+        def save():
+            try:
+                scale = float(variables["crop_scale"].get())
+                minimum = int(variables["crop_min"].get())
+                every = int(variables["full_every"].get())
+            except ValueError:
+                message.config(text="Please enter valid numbers")
+                return
+            if not (1.5 <= scale <= 20):
+                message.config(text="Crop scale must be between 1.5 and 20")
+                return
+            if not (64 <= minimum <= 8192):
+                message.config(text="Min crop size must be between 64 and 8192")
+                return
+            if not (0 <= every <= 1000):
+                message.config(text="Full frame every must be between 0 and 1000")
+                return
+            self.config = {"crop_enabled": bool(crop_var.get()), "crop_scale": scale, "crop_min": minimum, "full_every": every}
+            error = self._save_config()
+            if error:
+                message.config(text=f"Could not save: {error}"[:60])
+                return
+            win.destroy()
+
+        buttons = tk.Frame(panel, bg=BG_PANEL)
+        buttons.grid(row=6, column=0, columnspan=2, sticky="e", padx=12, pady=(8, 12))
+        self._button(buttons, "Save", save).pack(side="left", padx=4)
+        self._button(buttons, "Cancel", win.destroy).pack(side="left", padx=4)
+
+        win.update_idletasks()
+        x = self.root.winfo_rootx() + (self.root.winfo_width() - win.winfo_width()) // 2
+        y = self.root.winfo_rooty() + (self.root.winfo_height() - win.winfo_height()) // 3
+        win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        self._dark_title_bar(win)
+        win.grab_set()
+
+    def _crop_region(self, frame_shape, state, detection_count):
+        config = self.config
+        if not config["crop_enabled"] or self.locked_id is None:
+            return None
+        if state["id"] != self.locked_id or state["box"] is None or state["lost_since"] is not None:
+            return None
+        every = config["full_every"]
+        if every > 0 and detection_count % every == 0:
+            return None
+        h, w = frame_shape[:2]
+        x1, y1, x2, y2 = state["box"]
+        size = max(config["crop_min"], config["crop_scale"] * max(x2 - x1, y2 - y1))
+        cw, ch = int(min(size, w)), int(min(size, h))
+        if cw >= w and ch >= h:
+            return None
+        cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+        x0 = int(min(max(cx - cw / 2, 0), w - cw))
+        y0 = int(min(max(cy - ch / 2, 0), h - ch))
+        return x0, y0, x0 + cw, y0 + ch
 
     def _on_detect_change(self, *args):
         value = self.detect_var.get()
@@ -416,6 +552,7 @@ class VehicleDetectorApp:
                     shared["frame_index"] = index
                 items = shared["items"]
                 result_index = shared["result_index"]
+                cropped = shared.get("cropped", False)
                 error = shared["error"]
             wake.set()
             if error:
@@ -444,7 +581,7 @@ class VehicleDetectorApp:
                     _, last_box, last_name, _ = target
                     last_seen = result_index
                     self._draw_box(rgb, last_box, self._distance_label(last_box, last_name, rgb.shape[1]), BOX_COLORS[last_name])
-                    text = f"Locked: {TARGET_CLASSES[last_name]} #{locked}"
+                    text = f"Locked: {TARGET_CLASSES[last_name]} #{locked}" + (" [crop]" if cropped else "")
                 elif last_box is not None and (result_index - last_seen) / fps <= LOST_GRACE_SECONDS:
                     self._draw_box(rgb, last_box, self._distance_label(last_box, last_name, rgb.shape[1]), BOX_COLORS[last_name])
                     text = f"Locked: {TARGET_CLASSES[last_name]} #{locked}"
@@ -467,6 +604,7 @@ class VehicleDetectorApp:
 
     def _inference_loop(self, tracker, shared, mutex, wake, done):
         state = {"id": None, "hist": None, "box": None, "name": "", "seen": set(), "lost_since": None, "fps": shared["fps"]}
+        detection_count = 0
         while not done.is_set():
             if not wake.wait(0.1):
                 continue
@@ -479,7 +617,16 @@ class VehicleDetectorApp:
                 continue
             try:
                 rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                detections = self.model.predict(Image.fromarray(rgb), threshold=THRESHOLD, include_source_image=False)
+                region = self._crop_region(rgb.shape, state, detection_count)
+                detection_count += 1
+                if region is None:
+                    detections = self.model.predict(Image.fromarray(rgb), threshold=THRESHOLD, include_source_image=False)
+                else:
+                    x0, y0, x1, y1 = region
+                    crop = np.ascontiguousarray(rgb[y0:y1, x0:x1])
+                    detections = self.model.predict(Image.fromarray(crop), threshold=THRESHOLD, include_source_image=False)
+                    if len(detections):
+                        detections.xyxy = detections.xyxy + np.array([x0, y0, x0, y0], dtype=detections.xyxy.dtype)
                 names = np.array([self.class_names.get(int(c), "") for c in detections.class_id])
                 mask = np.isin(names, list(TARGET_CLASSES)) if len(names) else np.zeros(0, dtype=bool)
                 tracked = tracker.update(detections[mask])
@@ -493,6 +640,7 @@ class VehicleDetectorApp:
             with mutex:
                 shared["items"] = items
                 shared["result_index"] = frame_index
+                shared["cropped"] = region is not None
             self._follow_target(rgb, items, frame_index, state)
             self.last_tracks = [(tid, box) for tid, box, _, _ in items if tid >= 0]
             self._report_target(items, rgb.shape[1])

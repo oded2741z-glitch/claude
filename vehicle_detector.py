@@ -67,9 +67,14 @@ CONFIG_FILE = os.path.join(APP_DIR, "vehicle_detector.ini")
 CONFIG_DEFAULTS = {
     "crop_enabled": False, "crop_scale": 4.0, "crop_min": 640, "full_every": 0,
     "camera_source": "0", "camera_width": 0, "camera_height": 0,
+    "intrinsics_enabled": False, "fx": 0.0, "fy": 0.0, "cx": 0.0, "cy": 0.0,
+    "k1": 0.0, "k2": 0.0, "p1": 0.0, "p2": 0.0, "k3": 0.0, "calib_width": 0, "calib_height": 0,
 }
 CROP_KEYS = ("crop_enabled", "crop_scale", "crop_min", "full_every")
 CAMERA_KEYS = ("camera_source", "camera_width", "camera_height")
+INTRINSIC_PARAMS = ("fx", "fy", "cx", "cy", "k1", "k2", "p1", "p2", "k3")
+INTRINSIC_KEYS = ("intrinsics_enabled",) + INTRINSIC_PARAMS + ("calib_width", "calib_height")
+MIN_CALIBRATION_CAPTURES = 10
 
 
 class VehicleDetectorApp:
@@ -101,6 +106,7 @@ class VehicleDetectorApp:
         self.last_tracks = []
         self.locked_id = None
         self.fov = DEFAULT_FOV
+        self.focal = None
         self.detect_every = 0
         self.config = self._load_config()
         self.console_mode = False
@@ -329,6 +335,16 @@ class VehicleDetectorApp:
             height = parser.getint("camera", "camera_height") if "camera_height" in camera else 0
             if 1 <= width <= 8192 and 1 <= height <= 8192:
                 config["camera_width"], config["camera_height"] = width, height
+            intrinsics = parser["intrinsics"] if parser.has_section("intrinsics") else {}
+            if "intrinsics_enabled" in intrinsics:
+                config["intrinsics_enabled"] = parser.getboolean("intrinsics", "intrinsics_enabled")
+            for key in INTRINSIC_PARAMS:
+                if key in intrinsics:
+                    config[key] = parser.getfloat("intrinsics", key)
+            width = parser.getint("intrinsics", "calib_width") if "calib_width" in intrinsics else 0
+            height = parser.getint("intrinsics", "calib_height") if "calib_height" in intrinsics else 0
+            if 1 <= width <= 8192 and 1 <= height <= 8192:
+                config["calib_width"], config["calib_height"] = width, height
         except (configparser.Error, ValueError):
             return dict(CONFIG_DEFAULTS)
         return config
@@ -337,6 +353,7 @@ class VehicleDetectorApp:
         parser = configparser.ConfigParser(interpolation=None)
         parser["crop"] = {key: str(self.config[key]) for key in CROP_KEYS}
         parser["camera"] = {key: str(self.config[key]) for key in CAMERA_KEYS}
+        parser["intrinsics"] = {key: str(self.config[key]) for key in INTRINSIC_KEYS}
         try:
             with open(CONFIG_FILE, "w", encoding="utf-8") as f:
                 parser.write(f)
@@ -413,8 +430,76 @@ class VehicleDetectorApp:
         tk.Label(resolution, text="x", bg=BG_PANEL, fg=FG_MUTED, font=("Segoe UI", 10)).pack(side="left", padx=4)
         tk.Entry(resolution, textvariable=height_var, width=7, justify="center", **entry_style).pack(side="left", ipady=4)
 
+        tk.Label(panel, text="Intrinsics", bg=BG_PANEL, fg=ACCENT, font=("Segoe UI", 10, "bold")).grid(
+            row=8, column=0, columnspan=2, sticky="w", padx=12, pady=(12, 4),
+        )
+        intrinsics_var = tk.BooleanVar(value=self.config["intrinsics_enabled"])
+        tk.Checkbutton(
+            panel, text="Use intrinsics (camera only)", variable=intrinsics_var,
+            bg=BG_PANEL, fg=FG_TEXT, activebackground=BG_PANEL, activeforeground=ACCENT,
+            selectcolor=BG_BUTTON, highlightthickness=0, bd=0, font=("Segoe UI", 10), cursor="hand2",
+        ).grid(row=9, column=0, columnspan=2, sticky="w", padx=12, pady=4)
+        params = tk.Frame(panel, bg=BG_PANEL)
+        params.grid(row=10, column=0, columnspan=2, sticky="we", padx=12, pady=4)
+        param_vars = {}
+        for i, key in enumerate(INTRINSIC_PARAMS):
+            value = self.config[key]
+            param_vars[key] = tk.StringVar(value=f"{value:.8g}" if value else "")
+            tk.Label(params, text=key, bg=BG_PANEL, fg=FG_MUTED, font=("Segoe UI", 10)).grid(
+                row=i // 3, column=(i % 3) * 2, sticky="e", padx=(0 if i % 3 == 0 else 12, 4), pady=3,
+            )
+            tk.Entry(params, textvariable=param_vars[key], width=12, justify="center", **entry_style).grid(
+                row=i // 3, column=(i % 3) * 2 + 1, sticky="w", pady=3, ipady=4,
+            )
+        tk.Label(panel, text="Calibration resolution (empty = camera resolution)", bg=BG_PANEL, fg=FG_MUTED, font=("Segoe UI", 10)).grid(
+            row=11, column=0, sticky="w", padx=12, pady=4,
+        )
+        calib_res = tk.Frame(panel, bg=BG_PANEL)
+        calib_res.grid(row=11, column=1, sticky="e", padx=12, pady=4)
+        calib_w_var = tk.StringVar(value=str(self.config["calib_width"]) if self.config["calib_width"] else "")
+        calib_h_var = tk.StringVar(value=str(self.config["calib_height"]) if self.config["calib_height"] else "")
+        tk.Entry(calib_res, textvariable=calib_w_var, width=7, justify="center", **entry_style).pack(side="left", ipady=4)
+        tk.Label(calib_res, text="x", bg=BG_PANEL, fg=FG_MUTED, font=("Segoe UI", 10)).pack(side="left", padx=4)
+        tk.Entry(calib_res, textvariable=calib_h_var, width=7, justify="center", **entry_style).pack(side="left", ipady=4)
+
         message = tk.Label(panel, text="", bg=BG_PANEL, fg=DANGER, font=("Segoe UI", 9))
-        message.grid(row=8, column=0, columnspan=2, sticky="w", padx=12)
+        message.grid(row=13, column=0, columnspan=2, sticky="w", padx=12)
+
+        def parse_resolution(width_text, height_text, name):
+            width_text, height_text = width_text.strip(), height_text.strip()
+            if not width_text and not height_text:
+                return 0, 0
+            if width_text.isdigit() and height_text.isdigit() and 1 <= int(width_text) <= 8192 and 1 <= int(height_text) <= 8192:
+                return int(width_text), int(height_text)
+            message.config(text=f"{name} must be two numbers between 1 and 8192, or empty")
+            return None
+
+        def apply_calibration(values):
+            for key in INTRINSIC_PARAMS:
+                param_vars[key].set(f"{values[key]:.8g}")
+            calib_w_var.set(str(values["calib_width"]))
+            calib_h_var.set(str(values["calib_height"]))
+            intrinsics_var.set(True)
+            message.config(text="")
+
+        def calibrate():
+            if self.running or self.camera_opening:
+                message.config(text="Stop the video or camera before calibrating")
+                return
+            source = source_var.get().strip()
+            if not source:
+                message.config(text="Please enter a camera index or RTSP URL")
+                return
+            resolution_value = parse_resolution(width_var.get(), height_var.get(), "Resolution")
+            if resolution_value is None:
+                return
+            message.config(text="")
+            win.grab_release()
+            self.open_calibration(win, source, resolution_value[0], resolution_value[1], apply_calibration)
+
+        calibrate_row = tk.Frame(panel, bg=BG_PANEL)
+        calibrate_row.grid(row=12, column=0, columnspan=2, sticky="e", padx=12, pady=4)
+        self._button(calibrate_row, "Calibrate", calibrate).pack(side="left", padx=4)
 
         def save():
             try:
@@ -437,17 +522,32 @@ class VehicleDetectorApp:
             if not source:
                 message.config(text="Please enter a camera index or RTSP URL")
                 return
-            cam_w, cam_h = width_var.get().strip(), height_var.get().strip()
-            if cam_w or cam_h:
-                if not (cam_w.isdigit() and cam_h.isdigit() and 1 <= int(cam_w) <= 8192 and 1 <= int(cam_h) <= 8192):
-                    message.config(text="Resolution must be two numbers between 1 and 8192, or empty")
-                    return
-                cam_w, cam_h = int(cam_w), int(cam_h)
-            else:
-                cam_w, cam_h = 0, 0
+            resolution_value = parse_resolution(width_var.get(), height_var.get(), "Resolution")
+            if resolution_value is None:
+                return
+            cam_w, cam_h = resolution_value
+            intrinsics = {}
+            try:
+                for key in INTRINSIC_PARAMS:
+                    text = param_vars[key].get().strip()
+                    intrinsics[key] = float(text) if text else 0.0
+            except ValueError:
+                message.config(text="Intrinsics must be numbers")
+                return
+            if not all(np.isfinite(v) for v in intrinsics.values()):
+                message.config(text="Intrinsics must be numbers")
+                return
+            if intrinsics_var.get() and (intrinsics["fx"] <= 0 or intrinsics["fy"] <= 0):
+                message.config(text="fx and fy must be greater than 0 to use intrinsics")
+                return
+            calib_value = parse_resolution(calib_w_var.get(), calib_h_var.get(), "Calibration resolution")
+            if calib_value is None:
+                return
             self.config = {
                 "crop_enabled": bool(crop_var.get()), "crop_scale": scale, "crop_min": minimum, "full_every": every,
                 "camera_source": source, "camera_width": cam_w, "camera_height": cam_h,
+                "intrinsics_enabled": bool(intrinsics_var.get()), **intrinsics,
+                "calib_width": calib_value[0], "calib_height": calib_value[1],
             }
             error = self._save_config()
             if error:
@@ -456,7 +556,7 @@ class VehicleDetectorApp:
             win.destroy()
 
         buttons = tk.Frame(panel, bg=BG_PANEL)
-        buttons.grid(row=9, column=0, columnspan=2, sticky="e", padx=12, pady=(8, 12))
+        buttons.grid(row=14, column=0, columnspan=2, sticky="e", padx=12, pady=(8, 12))
         self._button(buttons, "Save", save).pack(side="left", padx=4)
         self._button(buttons, "Cancel", win.destroy).pack(side="left", padx=4)
 
@@ -466,6 +566,248 @@ class VehicleDetectorApp:
         win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
         self._dark_title_bar(win)
         win.grab_set()
+
+    def open_calibration(self, parent, source, width, height, on_save):
+        win = tk.Toplevel(parent)
+        win.title("Calibration")
+        win.configure(bg=BG_BAR)
+        win.resizable(False, False)
+        win.transient(parent)
+
+        lock = threading.Lock()
+        state = {
+            "frame": None, "gray": None, "corners": None, "corners_board": None, "board": (9, 6),
+            "running": True, "error": None, "busy": False, "result": None, "failed": None,
+        }
+        captures = []
+        image_size = [None]
+        photo = [None]
+
+        panel = tk.Frame(win, bg=BG_PANEL, highlightthickness=1, highlightbackground=BG_BAR)
+        panel.pack(fill="both", expand=True, padx=8, pady=8)
+        tk.Label(panel, text="Calibration", bg=BG_PANEL, fg=ACCENT, font=("Segoe UI", 12, "bold")).pack(
+            anchor="w", padx=12, pady=(10, 8),
+        )
+        canvas_w, canvas_h = 800, 450
+        canvas = tk.Canvas(panel, width=canvas_w, height=canvas_h, bg=BG_BAR, highlightthickness=1, highlightbackground=BG_BAR)
+        canvas.pack(padx=12)
+        canvas.create_text(canvas_w // 2, canvas_h // 2, text=f"Opening camera {source}..."[:80], fill=ACCENT, font=("Segoe UI", 12))
+
+        controls = tk.Frame(panel, bg=BG_PANEL)
+        controls.pack(fill="x", padx=12, pady=8)
+        entry_style = dict(
+            bg=BG_BUTTON, fg=FG_TEXT, insertbackground=FG_TEXT, relief="flat", bd=0,
+            highlightthickness=1, highlightbackground=BG_BAR, highlightcolor=ACCENT,
+            font=("Segoe UI", 10),
+        )
+        tk.Label(controls, text="Board (inner corners)", bg=BG_PANEL, fg=FG_MUTED, font=("Segoe UI", 10)).pack(side="left", padx=(0, 6))
+        cols_var = tk.StringVar(value="9")
+        rows_var = tk.StringVar(value="6")
+        tk.Entry(controls, textvariable=cols_var, width=4, justify="center", **entry_style).pack(side="left", ipady=4)
+        tk.Label(controls, text="x", bg=BG_PANEL, fg=FG_MUTED, font=("Segoe UI", 10)).pack(side="left", padx=4)
+        tk.Entry(controls, textvariable=rows_var, width=4, justify="center", **entry_style).pack(side="left", ipady=4)
+        counter = tk.Label(controls, text="Captured 0", bg=BG_PANEL, fg=FG_TEXT, font=("Segoe UI", 10))
+        counter.pack(side="left", padx=16)
+
+        status = tk.Label(panel, text="Show the chessboard to the camera", bg=BG_PANEL, fg=FG_MUTED, font=("Segoe UI", 10))
+        status.pack(anchor="w", padx=12)
+
+        buttons = tk.Frame(panel, bg=BG_PANEL)
+        buttons.pack(anchor="e", padx=12, pady=(8, 12))
+
+        def board_size():
+            try:
+                cols, rows = int(cols_var.get()), int(rows_var.get())
+            except ValueError:
+                return None
+            if 3 <= cols <= 30 and 3 <= rows <= 30:
+                return cols, rows
+            return None
+
+        def board_changed(*args):
+            with lock:
+                state["board"] = board_size()
+                state["result"] = None
+            captures.clear()
+            counter.config(text="Captured 0")
+            status.config(text="Show the chessboard to the camera" if board_size() else "Board size must be between 3 and 30", fg=FG_MUTED if board_size() else DANGER)
+
+        cols_var.trace_add("write", board_changed)
+        rows_var.trace_add("write", board_changed)
+
+        def reader():
+            try:
+                cap = self._open_device(source, width, height)
+            except Exception:
+                cap = None
+            if cap is None or not cap.isOpened():
+                if cap is not None:
+                    cap.release()
+                with lock:
+                    state["error"] = f"Could not open camera {source}"
+                return
+            flags = cv2.CALIB_CB_ADAPTIVE_THRESH | cv2.CALIB_CB_NORMALIZE_IMAGE | cv2.CALIB_CB_FAST_CHECK
+            while state["running"]:
+                ok, frame = cap.read()
+                if not ok:
+                    with lock:
+                        state["error"] = "Camera disconnected"
+                    break
+                gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+                with lock:
+                    board = state["board"]
+                corners = None
+                if board is not None:
+                    found, points = cv2.findChessboardCorners(gray, board, flags)
+                    if found:
+                        corners = points
+                with lock:
+                    state.update(frame=frame, gray=gray, corners=corners, corners_board=board)
+            cap.release()
+
+        def capture():
+            with lock:
+                gray, corners, board = state["gray"], state["corners"], state["corners_board"]
+            if corners is None or board is None or board != board_size():
+                return
+            criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.001)
+            refined = cv2.cornerSubPix(gray, corners.copy(), (11, 11), (-1, -1), criteria)
+            objp = np.zeros((board[0] * board[1], 3), np.float32)
+            objp[:, :2] = np.mgrid[0:board[0], 0:board[1]].T.reshape(-1, 2)
+            size = (gray.shape[1], gray.shape[0])
+            if image_size[0] != size:
+                captures.clear()
+                image_size[0] = size
+            captures.append((objp, refined))
+            with lock:
+                state["result"] = None
+            counter.config(text=f"Captured {len(captures)}")
+            if len(captures) < MIN_CALIBRATION_CAPTURES:
+                status.config(text=f"Move the board to a new position ({MIN_CALIBRATION_CAPTURES - len(captures)} more needed)", fg=FG_MUTED)
+            else:
+                status.config(text="Ready to calibrate - more positions give better results", fg=FG_TEXT)
+
+        def calibration_worker(objects, points, size):
+            try:
+                rms, matrix, dist, _, _ = cv2.calibrateCamera(objects, points, size, None, None)
+                dist = np.ravel(dist)
+                dist = np.concatenate([dist, np.zeros(max(0, 5 - len(dist)))])
+                values = {
+                    "fx": float(matrix[0, 0]), "fy": float(matrix[1, 1]),
+                    "cx": float(matrix[0, 2]), "cy": float(matrix[1, 2]),
+                    "k1": float(dist[0]), "k2": float(dist[1]), "p1": float(dist[2]),
+                    "p2": float(dist[3]), "k3": float(dist[4]),
+                    "calib_width": int(size[0]), "calib_height": int(size[1]),
+                }
+                with lock:
+                    state["result"] = (float(rms), values)
+            except Exception as exc:
+                with lock:
+                    state["failed"] = str(exc)[:80] or type(exc).__name__
+            with lock:
+                state["busy"] = False
+
+        def calibrate():
+            if len(captures) < MIN_CALIBRATION_CAPTURES or state["busy"]:
+                return
+            with lock:
+                state["busy"] = True
+                state["result"] = None
+            status.config(text="Calibrating...", fg=FG_TEXT)
+            threading.Thread(
+                target=calibration_worker,
+                args=([o for o, _ in captures], [c for _, c in captures], image_size[0]),
+                daemon=True,
+            ).start()
+
+        def save():
+            with lock:
+                result = state["result"]
+            if result is None:
+                return
+            on_save(result[1])
+            close()
+
+        def close():
+            state["running"] = False
+            win.destroy()
+            try:
+                if parent.winfo_exists():
+                    parent.grab_set()
+            except tk.TclError:
+                pass
+
+        capture_btn = self._button(buttons, "Capture", capture)
+        capture_btn.pack(side="left", padx=4)
+        calibrate_btn = self._button(buttons, "Calibrate", calibrate)
+        calibrate_btn.pack(side="left", padx=4)
+        save_btn = self._button(buttons, "Save", save)
+        save_btn.pack(side="left", padx=4)
+        self._button(buttons, "Cancel", close).pack(side="left", padx=4)
+
+        shown = {"result": None}
+
+        def refresh():
+            try:
+                if not win.winfo_exists():
+                    return
+            except tk.TclError:
+                return
+            with lock:
+                frame, corners, board = state["frame"], state["corners"], state["corners_board"]
+                error, busy, result, failed = state["error"], state["busy"], state["result"], state["failed"]
+                state["failed"] = None
+            if frame is not None:
+                view = frame.copy()
+                if corners is not None:
+                    cv2.drawChessboardCorners(view, board, corners, True)
+                rgb = cv2.cvtColor(view, cv2.COLOR_BGR2RGB)
+                h, w = rgb.shape[:2]
+                scale = min(canvas_w / w, canvas_h / h)
+                size = (max(int(w * scale), 1), max(int(h * scale), 1))
+                photo[0] = ImageTk.PhotoImage(Image.fromarray(rgb).resize(size, Image.BILINEAR))
+                canvas.delete("all")
+                canvas.create_image(canvas_w // 2, canvas_h // 2, image=photo[0], anchor="center")
+            if error:
+                status.config(text=error, fg=DANGER)
+            elif failed:
+                status.config(text=f"Calibration failed: {failed}", fg=DANGER)
+            elif result is not None and shown["result"] is not result:
+                status.config(
+                    text=f"Calibration error: {result[0]:.2f} px (below 1.0 is good) - press Save to use it",
+                    fg=FG_TEXT,
+                )
+            shown["result"] = result
+            capture_btn.config(state="normal" if corners is not None and board == board_size() and not busy else "disabled")
+            calibrate_btn.config(state="normal" if len(captures) >= MIN_CALIBRATION_CAPTURES and not busy else "disabled")
+            save_btn.config(state="normal" if result is not None and not busy else "disabled")
+            win.after(30, refresh)
+
+        win.protocol("WM_DELETE_WINDOW", close)
+        threading.Thread(target=reader, daemon=True).start()
+        win.update_idletasks()
+        x = parent.winfo_rootx() + (parent.winfo_width() - win.winfo_width()) // 2
+        y = parent.winfo_rooty() + (parent.winfo_height() - win.winfo_height()) // 3
+        win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        self._dark_title_bar(win)
+        win.grab_set()
+        refresh()
+
+    def _undistort_maps(self, shape):
+        config = self.config
+        if not config["intrinsics_enabled"] or config["fx"] <= 0 or config["fy"] <= 0:
+            return None
+        h, w = shape[:2]
+        sx = w / (config["calib_width"] or w)
+        sy = h / (config["calib_height"] or h)
+        matrix = np.array([
+            [config["fx"] * sx, 0.0, config["cx"] * sx],
+            [0.0, config["fy"] * sy, config["cy"] * sy],
+            [0.0, 0.0, 1.0],
+        ])
+        dist = np.array([config["k1"], config["k2"], config["p1"], config["p2"], config["k3"]])
+        map1, map2 = cv2.initUndistortRectifyMap(matrix, dist, None, matrix, (w, h), cv2.CV_16SC2)
+        return map1, map2, float(matrix[0, 0])
 
     def _crop_region(self, frame_shape, state, detection_count):
         config = self.config
@@ -501,7 +843,7 @@ class VehicleDetectorApp:
 
     def _distance(self, box, name, frame_width):
         box_width = max(float(box[2] - box[0]), 1.0)
-        focal = (frame_width / 2.0) / np.tan(np.radians(self.fov) / 2.0)
+        focal = self.focal or (frame_width / 2.0) / np.tan(np.radians(self.fov) / 2.0)
         return VEHICLE_WIDTHS[name] * focal / box_width
 
     def _distance_label(self, box, name, frame_width):
@@ -533,16 +875,20 @@ class VehicleDetectorApp:
             self.source = None
         self._update_buttons()
 
-    def _open_capture(self, source, camera):
-        if not camera:
-            return cv2.VideoCapture(source)
+    @staticmethod
+    def _open_device(source, width, height):
         cap = cv2.VideoCapture(int(source) if source.isdigit() else source)
         if cap.isOpened():
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-            if self.config["camera_width"] and self.config["camera_height"]:
-                cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.config["camera_width"])
-                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.config["camera_height"])
+            if width and height:
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
         return cap
+
+    def _open_capture(self, source, camera):
+        if not camera:
+            return cv2.VideoCapture(source)
+        return self._open_device(source, self.config["camera_width"], self.config["camera_height"])
 
     def open_camera(self):
         if self.running or self.camera_opening:
@@ -579,6 +925,9 @@ class VehicleDetectorApp:
             self.file_label.config(text=f"Camera {source}"[:70] + f" ({w}x{h})", fg=FG_TEXT)
             if not self.loading:
                 self.count_label.config(text=f"Model ready ({self.model_device})" if self.model is not None else "", fg=FG_TEXT)
+            maps = self._undistort_maps(frame.shape)
+            if maps is not None:
+                frame = cv2.remap(frame, maps[0], maps[1], cv2.INTER_LINEAR)
             self._show_frame(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
         self._update_buttons()
 
@@ -697,6 +1046,7 @@ class VehicleDetectorApp:
         last_name = ""
         last_seen = -1
         status = None
+        undistort = False
 
         while self.running:
             ok, frame = cap.read()
@@ -705,6 +1055,12 @@ class VehicleDetectorApp:
                     self._event("Camera disconnected")
                     self._post(None, "Camera disconnected")
                 break
+            if camera:
+                if undistort is False:
+                    undistort = self._undistort_maps(frame.shape)
+                    self.focal = undistort[2] if undistort is not None else None
+                if undistort is not None:
+                    frame = cv2.remap(frame, undistort[0], undistort[1], cv2.INTER_LINEAR)
             every = self.detect_every
             with mutex:
                 if every <= 0 or index % every == 0:
@@ -779,6 +1135,7 @@ class VehicleDetectorApp:
         wake.set()
         inference.join()
         cap.release()
+        self.focal = None
         self._event(("Camera stopped" if camera else "End of video") + " - press Enter to return to the window")
         self.running = False
         self.video_finished = True

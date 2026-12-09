@@ -64,7 +64,12 @@ REID_SIZE_RATIO = 2.0
 REID_BASE_RADIUS = 0.15
 REID_RADIUS_GROWTH = 0.1
 CONFIG_FILE = os.path.join(APP_DIR, "vehicle_detector.ini")
-CONFIG_DEFAULTS = {"crop_enabled": False, "crop_scale": 4.0, "crop_min": 640, "full_every": 0}
+CONFIG_DEFAULTS = {
+    "crop_enabled": False, "crop_scale": 4.0, "crop_min": 640, "full_every": 0,
+    "camera_source": "0", "camera_width": 0, "camera_height": 0,
+}
+CROP_KEYS = ("crop_enabled", "crop_scale", "crop_min", "full_every")
+CAMERA_KEYS = ("camera_source", "camera_width", "camera_height")
 
 
 class VehicleDetectorApp:
@@ -84,7 +89,10 @@ class VehicleDetectorApp:
         self.gpu_checked = False
         self.video_finished = False
         self.class_names = None
-        self.video_path = None
+        self.source = None
+        self.is_camera = False
+        self.camera_opening = False
+        self.camera_result = None
         self.running = False
         self.worker = None
         self.frames = queue.Queue(maxsize=2)
@@ -166,6 +174,8 @@ class VehicleDetectorApp:
         self.load_btn.pack(side="left", padx=4)
         self.open_btn = self._button(toolbar, "Open Video", self.open_video)
         self.open_btn.pack(side="left", padx=4)
+        self.camera_btn = self._button(toolbar, "Open Camera", self.open_camera)
+        self.camera_btn.pack(side="left", padx=4)
         self.start_btn = self._button(toolbar, "Start", self.start)
         self.start_btn.pack(side="left", padx=4)
         self.stop_btn = self._button(toolbar, "Stop", self.stop)
@@ -230,17 +240,19 @@ class VehicleDetectorApp:
         self.canvas.delete("all")
         w, h = self.canvas.winfo_width(), self.canvas.winfo_height()
         self.canvas.create_text(
-            w // 2, h // 2, text="Open a video file to begin",
+            w // 2, h // 2, text="Open a video or camera to begin",
             fill=ACCENT, font=("Segoe UI", 14),
         )
 
     def _update_buttons(self):
-        self.open_btn.config(state="disabled" if self.running else "normal")
+        opening = "disabled" if self.running or self.camera_opening else "normal"
+        self.open_btn.config(state=opening)
+        self.camera_btn.config(state=opening)
         needs_load = self.model is None or self.device_var.get() != self.model_device
         busy = self.loading or self.running
         self.load_btn.config(state="normal" if needs_load and not busy else "disabled")
         self.device_menu.config(state="disabled" if busy else "normal")
-        ready = self.video_path and self.model is not None and not self.running
+        ready = self.source is not None and not self.camera_opening and self.model is not None and not self.running
         self.start_btn.config(state="normal" if ready else "disabled")
         self.stop_btn.config(state="normal" if self.running else "disabled")
         self.unlock_btn.config(state="normal" if self.locked_id is not None else "disabled")
@@ -298,7 +310,7 @@ class VehicleDetectorApp:
     @staticmethod
     def _load_config():
         config = dict(CONFIG_DEFAULTS)
-        parser = configparser.ConfigParser()
+        parser = configparser.ConfigParser(interpolation=None)
         try:
             parser.read(CONFIG_FILE, encoding="utf-8")
             section = parser["crop"] if parser.has_section("crop") else {}
@@ -310,13 +322,21 @@ class VehicleDetectorApp:
                 config["crop_min"] = min(max(parser.getint("crop", "crop_min"), 64), 8192)
             if "full_every" in section:
                 config["full_every"] = min(max(parser.getint("crop", "full_every"), 0), 1000)
+            camera = parser["camera"] if parser.has_section("camera") else {}
+            if "camera_source" in camera and camera["camera_source"].strip():
+                config["camera_source"] = camera["camera_source"].strip()
+            width = parser.getint("camera", "camera_width") if "camera_width" in camera else 0
+            height = parser.getint("camera", "camera_height") if "camera_height" in camera else 0
+            if 1 <= width <= 8192 and 1 <= height <= 8192:
+                config["camera_width"], config["camera_height"] = width, height
         except (configparser.Error, ValueError):
             return dict(CONFIG_DEFAULTS)
         return config
 
     def _save_config(self):
-        parser = configparser.ConfigParser()
-        parser["crop"] = {key: str(value) for key, value in self.config.items()}
+        parser = configparser.ConfigParser(interpolation=None)
+        parser["crop"] = {key: str(self.config[key]) for key in CROP_KEYS}
+        parser["camera"] = {key: str(self.config[key]) for key in CAMERA_KEYS}
         try:
             with open(CONFIG_FILE, "w", encoding="utf-8") as f:
                 parser.write(f)
@@ -367,8 +387,34 @@ class VehicleDetectorApp:
             ).grid(row=row, column=1, sticky="e", padx=12, pady=4, ipady=4)
             variables[key] = var
 
+        entry_style = dict(
+            bg=BG_BUTTON, fg=FG_TEXT, insertbackground=FG_TEXT, relief="flat", bd=0,
+            highlightthickness=1, highlightbackground=BG_BAR, highlightcolor=ACCENT,
+            font=("Segoe UI", 10),
+        )
+        tk.Label(panel, text="Camera", bg=BG_PANEL, fg=ACCENT, font=("Segoe UI", 10, "bold")).grid(
+            row=5, column=0, columnspan=2, sticky="w", padx=12, pady=(12, 4),
+        )
+        tk.Label(panel, text="Camera (USB index or RTSP URL)", bg=BG_PANEL, fg=FG_MUTED, font=("Segoe UI", 10)).grid(
+            row=6, column=0, sticky="w", padx=12, pady=4,
+        )
+        source_var = tk.StringVar(value=self.config["camera_source"])
+        tk.Entry(panel, textvariable=source_var, width=34, **entry_style).grid(
+            row=6, column=1, sticky="e", padx=12, pady=4, ipady=4,
+        )
+        tk.Label(panel, text="Resolution (empty = camera default)", bg=BG_PANEL, fg=FG_MUTED, font=("Segoe UI", 10)).grid(
+            row=7, column=0, sticky="w", padx=12, pady=4,
+        )
+        resolution = tk.Frame(panel, bg=BG_PANEL)
+        resolution.grid(row=7, column=1, sticky="e", padx=12, pady=4)
+        width_var = tk.StringVar(value=str(self.config["camera_width"]) if self.config["camera_width"] else "")
+        height_var = tk.StringVar(value=str(self.config["camera_height"]) if self.config["camera_height"] else "")
+        tk.Entry(resolution, textvariable=width_var, width=7, justify="center", **entry_style).pack(side="left", ipady=4)
+        tk.Label(resolution, text="x", bg=BG_PANEL, fg=FG_MUTED, font=("Segoe UI", 10)).pack(side="left", padx=4)
+        tk.Entry(resolution, textvariable=height_var, width=7, justify="center", **entry_style).pack(side="left", ipady=4)
+
         message = tk.Label(panel, text="", bg=BG_PANEL, fg=DANGER, font=("Segoe UI", 9))
-        message.grid(row=5, column=0, columnspan=2, sticky="w", padx=12)
+        message.grid(row=8, column=0, columnspan=2, sticky="w", padx=12)
 
         def save():
             try:
@@ -387,7 +433,22 @@ class VehicleDetectorApp:
             if not (0 <= every <= 1000):
                 message.config(text="Full frame every must be between 0 and 1000")
                 return
-            self.config = {"crop_enabled": bool(crop_var.get()), "crop_scale": scale, "crop_min": minimum, "full_every": every}
+            source = source_var.get().strip()
+            if not source:
+                message.config(text="Please enter a camera index or RTSP URL")
+                return
+            cam_w, cam_h = width_var.get().strip(), height_var.get().strip()
+            if cam_w or cam_h:
+                if not (cam_w.isdigit() and cam_h.isdigit() and 1 <= int(cam_w) <= 8192 and 1 <= int(cam_h) <= 8192):
+                    message.config(text="Resolution must be two numbers between 1 and 8192, or empty")
+                    return
+                cam_w, cam_h = int(cam_w), int(cam_h)
+            else:
+                cam_w, cam_h = 0, 0
+            self.config = {
+                "crop_enabled": bool(crop_var.get()), "crop_scale": scale, "crop_min": minimum, "full_every": every,
+                "camera_source": source, "camera_width": cam_w, "camera_height": cam_h,
+            }
             error = self._save_config()
             if error:
                 message.config(text=f"Could not save: {error}"[:60])
@@ -395,7 +456,7 @@ class VehicleDetectorApp:
             win.destroy()
 
         buttons = tk.Frame(panel, bg=BG_PANEL)
-        buttons.grid(row=6, column=0, columnspan=2, sticky="e", padx=12, pady=(8, 12))
+        buttons.grid(row=9, column=0, columnspan=2, sticky="e", padx=12, pady=(8, 12))
         self._button(buttons, "Save", save).pack(side="left", padx=4)
         self._button(buttons, "Cancel", win.destroy).pack(side="left", padx=4)
 
@@ -457,7 +518,8 @@ class VehicleDetectorApp:
         )
         if not path:
             return
-        self.video_path = path
+        self.source = path
+        self.is_camera = False
         self.file_label.config(text=os.path.basename(path), fg=FG_TEXT)
         if not self.loading:
             self.count_label.config(text=f"Model ready ({self.model_device})" if self.model is not None else "")
@@ -468,17 +530,66 @@ class VehicleDetectorApp:
             self._show_frame(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
         else:
             self.file_label.config(text="Could not read video", fg=DANGER)
-            self.video_path = None
+            self.source = None
+        self._update_buttons()
+
+    def _open_capture(self, source, camera):
+        if not camera:
+            return cv2.VideoCapture(source)
+        cap = cv2.VideoCapture(int(source) if source.isdigit() else source)
+        if cap.isOpened():
+            cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            if self.config["camera_width"] and self.config["camera_height"]:
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.config["camera_width"])
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.config["camera_height"])
+        return cap
+
+    def open_camera(self):
+        if self.running or self.camera_opening:
+            return
+        source = self.config["camera_source"]
+        self.camera_opening = True
+        self.file_label.config(text=f"Opening camera {source}..."[:80], fg=FG_MUTED)
+        self._update_buttons()
+        threading.Thread(target=self._open_camera_worker, args=(source,), daemon=True).start()
+
+    def _open_camera_worker(self, source):
+        frame = None
+        try:
+            cap = self._open_capture(source, True)
+            if cap.isOpened():
+                ok, image = cap.read()
+                if ok:
+                    frame = image
+            cap.release()
+        except Exception:
+            frame = None
+        self.camera_result = (source, frame)
+
+    def _on_camera_opened(self, source, frame):
+        self.camera_opening = False
+        if frame is None:
+            self.source = None
+            self.is_camera = False
+            self.file_label.config(text=f"Could not open camera {source}"[:80], fg=DANGER)
+        else:
+            self.source = source
+            self.is_camera = True
+            h, w = frame.shape[:2]
+            self.file_label.config(text=f"Camera {source}"[:70] + f" ({w}x{h})", fg=FG_TEXT)
+            if not self.loading:
+                self.count_label.config(text=f"Model ready ({self.model_device})" if self.model is not None else "", fg=FG_TEXT)
+            self._show_frame(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
         self._update_buttons()
 
     def start(self):
-        if not self.video_path or self.running or self.model is None:
+        if self.source is None or self.running or self.model is None or self.camera_opening:
             return
         self.running = True
         self.locked_id = None
         self.last_tracks = []
         self._update_buttons()
-        self.worker = threading.Thread(target=self._process_video, args=(self.video_path,), daemon=True)
+        self.worker = threading.Thread(target=self._process_video, args=(self.source, self.is_camera), daemon=True)
         self.worker.start()
 
     def stop(self):
@@ -551,8 +662,15 @@ class VehicleDetectorApp:
             self.count_label.config(text=f"Model ready ({self.model_device})", fg=FG_TEXT)
         self._update_buttons()
 
-    def _process_video(self, path):
-        cap = cv2.VideoCapture(path)
+    def _process_video(self, source, camera):
+        cap = self._open_capture(source, camera)
+        if camera and not cap.isOpened():
+            cap.release()
+            self._event(f"Could not open camera {source}")
+            self._post(None, f"Could not open camera {source}")
+            self.running = False
+            self.video_finished = True
+            return
         fps = cap.get(cv2.CAP_PROP_FPS)
         if not fps or fps <= 1 or fps > 240:
             fps = 30.0
@@ -583,6 +701,9 @@ class VehicleDetectorApp:
         while self.running:
             ok, frame = cap.read()
             if not ok:
+                if camera:
+                    self._event("Camera disconnected")
+                    self._post(None, "Camera disconnected")
                 break
             every = self.detect_every
             with mutex:
@@ -649,15 +770,16 @@ class VehicleDetectorApp:
                 self._post(rgb, text)
 
             index += 1
-            delay = start_time + index * frame_time - time.perf_counter()
-            if delay > 0:
-                time.sleep(delay)
+            if not camera:
+                delay = start_time + index * frame_time - time.perf_counter()
+                if delay > 0:
+                    time.sleep(delay)
 
         done.set()
         wake.set()
         inference.join()
         cap.release()
-        self._event("End of video - press Enter to return to the window")
+        self._event(("Camera stopped" if camera else "End of video") + " - press Enter to return to the window")
         self.running = False
         self.video_finished = True
 
@@ -830,6 +952,9 @@ class VehicleDetectorApp:
         if self.video_finished:
             self.video_finished = False
             self._update_buttons()
+        if self.camera_result is not None:
+            (source, frame), self.camera_result = self.camera_result, None
+            self._on_camera_opened(source, frame)
         if self.load_result is not None:
             error, self.load_result = self.load_result, None
             self._on_model_loaded(error)

@@ -1,0 +1,652 @@
+import os
+import sys
+
+for _name in ("stdout", "stderr"):
+    if getattr(sys, _name) is None:
+        setattr(sys, _name, open(os.devnull, "w"))
+
+if getattr(sys, "frozen", False):
+    APP_DIR = os.path.dirname(os.path.abspath(sys.executable))
+else:
+    APP_DIR = os.path.dirname(os.path.abspath(__file__))
+
+if getattr(sys, "frozen", False):
+    import types
+
+    os.environ["TORCHDYNAMO_DISABLE"] = "1"
+
+    class _DummyModule(types.ModuleType):
+        __all__ = []
+
+        def __getattr__(self, name):
+            if name.startswith("__") and name.endswith("__"):
+                raise AttributeError(name)
+            sub = _DummyModule(f"{self.__name__}.{name}")
+            setattr(self, name, sub)
+            return sub
+
+    sys.modules.setdefault("torch._numpy", _DummyModule("torch._numpy"))
+
+import queue
+import socket
+import threading
+import time
+import traceback
+from datetime import datetime
+import tkinter as tk
+from tkinter import filedialog, ttk
+
+import cv2
+import numpy as np
+from PIL import Image, ImageTk
+from trackers import ByteTrackTracker
+
+BG_BAR = "#121212"
+BG_PANEL = "#1e1e1e"
+BG_BUTTON = "#333333"
+FG_TEXT = "#ffffff"
+FG_MUTED = "#888888"
+ACCENT = "#ff6600"
+DANGER = "#ff0000"
+
+TARGET_CLASSES = {"car": "Car", "truck": "Truck"}
+BOX_COLORS = {"car": (255, 102, 0), "truck": (255, 255, 255)}
+THRESHOLD = 0.5
+DEFAULT_FOV = 70.0
+VEHICLE_WIDTHS = {"car": 1.8, "truck": 2.5}
+LOST_GRACE_SECONDS = 1.0
+TRACK_MEMORY_SECONDS = 10.0
+UDP_HOST = "127.0.0.1"
+UDP_PORT = 5005
+REID_MAX_COLOR_DISTANCE = 0.5
+REID_SIZE_RATIO = 2.0
+REID_BASE_RADIUS = 0.15
+REID_RADIUS_GROWTH = 0.1
+
+
+class VehicleDetectorApp:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("Vehicle Detector")
+        self.root.configure(bg=BG_BAR)
+        self.root.geometry("1100x720")
+        self.root.minsize(640, 420)
+        self._set_blank_icon()
+
+        self.model = None
+        self.loading = False
+        self.load_result = None
+        self.model_device = None
+        self.gpu_available = None
+        self.gpu_checked = False
+        self.video_finished = False
+        self.class_names = None
+        self.video_path = None
+        self.running = False
+        self.worker = None
+        self.frames = queue.Queue(maxsize=2)
+        self.photo = None
+        self.view = None
+        self.last_tracks = []
+        self.locked_id = None
+        self.fov = DEFAULT_FOV
+        self.detect_every = 0
+        self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+
+        self._build_ui()
+        self.root.update_idletasks()
+        self._dark_title_bar()
+        self.root.protocol("WM_DELETE_WINDOW", self.quit)
+        self.root.after(30, self._poll_frames)
+        threading.Thread(target=self._check_gpu, daemon=True).start()
+
+    def _set_blank_icon(self):
+        icon = tk.PhotoImage(width=16, height=16)
+        icon.put(BG_BAR, to=(0, 0, 16, 16))
+        self.root.iconphoto(True, icon)
+        self._icon = icon
+
+    def _dark_title_bar(self):
+        if sys.platform != "win32":
+            return
+        try:
+            import ctypes
+            hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id())
+            value = ctypes.c_int(1)
+            for attr in (20, 19):
+                if ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                    hwnd, attr, ctypes.byref(value), ctypes.sizeof(value)
+                ) == 0:
+                    break
+        except Exception:
+            pass
+
+    def _button(self, parent, text, command, fg=FG_TEXT):
+        return tk.Button(
+            parent, text=text, command=command,
+            bg=BG_BUTTON, fg=fg, activebackground=BG_BUTTON, activeforeground=ACCENT,
+            disabledforeground=FG_MUTED, relief="flat", bd=0,
+            highlightthickness=1, highlightbackground=BG_BAR, highlightcolor=ACCENT,
+            padx=14, pady=6, font=("Segoe UI", 10), cursor="hand2",
+        )
+
+    def _build_ui(self):
+        toolbar = tk.Frame(self.root, bg=BG_BAR)
+        toolbar.pack(side="top", fill="x", padx=8, pady=8)
+
+        tk.Label(
+            toolbar, text="Vehicle Detector", bg=BG_BAR, fg=ACCENT,
+            font=("Segoe UI", 13, "bold"),
+        ).pack(side="left", padx=(0, 16))
+
+        tk.Label(toolbar, text="Device", bg=BG_BAR, fg=FG_MUTED, font=("Segoe UI", 10)).pack(side="left", padx=(0, 4))
+        self.device_var = tk.StringVar(value="CPU")
+        self.device_var.trace_add("write", lambda *a: self._update_buttons())
+        self.device_menu = tk.OptionMenu(toolbar, self.device_var, "CPU", "GPU")
+        self.device_menu.config(
+            bg=BG_BUTTON, fg=FG_TEXT, activebackground=BG_BUTTON, activeforeground=ACCENT,
+            disabledforeground=FG_MUTED, relief="flat", bd=0, highlightthickness=1,
+            highlightbackground=BG_BAR, font=("Segoe UI", 10), width=4, cursor="hand2",
+        )
+        self.device_menu["menu"].config(
+            bg=BG_BUTTON, fg=FG_TEXT, activebackground=BG_BAR, activeforeground=ACCENT,
+            disabledforeground=FG_MUTED, bd=0, font=("Segoe UI", 10),
+        )
+        self.device_menu["menu"].entryconfig("GPU", state="disabled")
+        self.device_menu.pack(side="left", padx=(0, 8), ipady=2)
+        self.load_btn = self._button(toolbar, "Load Model", self.load_model)
+        self.load_btn.pack(side="left", padx=4)
+        self.open_btn = self._button(toolbar, "Open Video", self.open_video)
+        self.open_btn.pack(side="left", padx=4)
+        self.start_btn = self._button(toolbar, "Start", self.start)
+        self.start_btn.pack(side="left", padx=4)
+        self.stop_btn = self._button(toolbar, "Stop", self.stop)
+        self.stop_btn.pack(side="left", padx=4)
+        self.unlock_btn = self._button(toolbar, "Unlock", self.unlock)
+        self.unlock_btn.pack(side="left", padx=4)
+
+        tk.Label(toolbar, text="FOV", bg=BG_BAR, fg=FG_MUTED, font=("Segoe UI", 10)).pack(side="left", padx=(16, 4))
+        self.fov_var = tk.StringVar(value=f"{DEFAULT_FOV:g}")
+        self.fov_var.trace_add("write", self._on_fov_change)
+        tk.Entry(
+            toolbar, textvariable=self.fov_var, width=5, justify="center",
+            bg=BG_BUTTON, fg=FG_TEXT, insertbackground=FG_TEXT, relief="flat", bd=0,
+            highlightthickness=1, highlightbackground=BG_BAR, highlightcolor=ACCENT,
+            font=("Segoe UI", 10),
+        ).pack(side="left", ipady=5)
+        tk.Label(toolbar, text="\u00b0", bg=BG_BAR, fg=FG_MUTED, font=("Segoe UI", 10)).pack(side="left", padx=(2, 0))
+
+        tk.Label(toolbar, text="Detect every", bg=BG_BAR, fg=FG_MUTED, font=("Segoe UI", 10)).pack(side="left", padx=(16, 4))
+        self.detect_var = tk.StringVar(value="Auto")
+        self.detect_var.trace_add("write", self._on_detect_change)
+        tk.Spinbox(
+            toolbar, textvariable=self.detect_var, values=["Auto"] + [str(n) for n in range(1, 31)],
+            width=5, justify="center", state="readonly", wrap=False,
+            bg=BG_BUTTON, fg=FG_TEXT, readonlybackground=BG_BUTTON, buttonbackground=BG_BUTTON,
+            relief="flat", bd=0, highlightthickness=1, highlightbackground=BG_BAR, highlightcolor=ACCENT,
+            font=("Segoe UI", 10),
+        ).pack(side="left", ipady=5)
+        tk.Label(toolbar, text="frames", bg=BG_BAR, fg=FG_MUTED, font=("Segoe UI", 10)).pack(side="left", padx=(4, 0))
+        self._button(toolbar, "Quit", self.quit, fg=DANGER).pack(side="right", padx=4)
+
+        self.canvas = tk.Canvas(
+            self.root, bg=BG_PANEL, highlightthickness=1, highlightbackground=BG_BAR,
+        )
+        self.canvas.pack(side="top", fill="both", expand=True, padx=8)
+        self.canvas.bind("<Configure>", lambda e: self._draw_prompt() if self.photo is None else None)
+        self.canvas.bind("<Button-1>", self._on_click)
+
+        status = tk.Frame(self.root, bg=BG_BAR)
+        status.pack(side="bottom", fill="x", padx=8, pady=6)
+        self.file_label = tk.Label(status, text="No file selected", bg=BG_BAR, fg=FG_MUTED, font=("Segoe UI", 9))
+        self.file_label.pack(side="left")
+        self.count_label = tk.Label(status, text="", bg=BG_BAR, fg=FG_TEXT, font=("Segoe UI", 10))
+        self.count_label.pack(side="right")
+
+        style = ttk.Style(self.root)
+        style.theme_use("clam")
+        style.configure(
+            "Accent.Horizontal.TProgressbar",
+            background=ACCENT, troughcolor=BG_PANEL, bordercolor=BG_BAR,
+            lightcolor=ACCENT, darkcolor=ACCENT,
+        )
+        self.progress = ttk.Progressbar(
+            status, mode="indeterminate", length=220, style="Accent.Horizontal.TProgressbar",
+        )
+
+        self._update_buttons()
+
+    def _draw_prompt(self):
+        self.canvas.delete("all")
+        w, h = self.canvas.winfo_width(), self.canvas.winfo_height()
+        self.canvas.create_text(
+            w // 2, h // 2, text="Open a video file to begin",
+            fill=ACCENT, font=("Segoe UI", 14),
+        )
+
+    def _update_buttons(self):
+        self.open_btn.config(state="disabled" if self.running else "normal")
+        needs_load = self.model is None or self.device_var.get() != self.model_device
+        busy = self.loading or self.running
+        self.load_btn.config(state="normal" if needs_load and not busy else "disabled")
+        self.device_menu.config(state="disabled" if busy else "normal")
+        ready = self.video_path and self.model is not None and not self.running
+        self.start_btn.config(state="normal" if ready else "disabled")
+        self.stop_btn.config(state="normal" if self.running else "disabled")
+        self.unlock_btn.config(state="normal" if self.locked_id is not None else "disabled")
+
+    def _on_click(self, event):
+        if not self.running or self.locked_id is not None or self.view is None:
+            return
+        scale, ox, oy = self.view
+        fx = (event.x - ox) / scale
+        fy = (event.y - oy) / scale
+        best = None
+        for tid, box in self.last_tracks:
+            x1, y1, x2, y2 = box
+            if x1 <= fx <= x2 and y1 <= fy <= y2:
+                area = (x2 - x1) * (y2 - y1)
+                if best is None or area < best[0]:
+                    best = (area, tid)
+        if best is not None:
+            self.locked_id = best[1]
+            self._update_buttons()
+
+    def _on_detect_change(self, *args):
+        value = self.detect_var.get()
+        self.detect_every = int(value) if value.isdigit() else 0
+
+    def _on_fov_change(self, *args):
+        try:
+            value = float(self.fov_var.get())
+        except ValueError:
+            return
+        if 1.0 <= value <= 179.0:
+            self.fov = value
+
+    def _distance(self, box, name, frame_width):
+        box_width = max(float(box[2] - box[0]), 1.0)
+        focal = (frame_width / 2.0) / np.tan(np.radians(self.fov) / 2.0)
+        return VEHICLE_WIDTHS[name] * focal / box_width
+
+    def _distance_label(self, box, name, frame_width):
+        return f"{self._distance(box, name, frame_width):.0f} m"
+
+    def unlock(self):
+        self.locked_id = None
+        self._update_buttons()
+
+    def open_video(self):
+        path = filedialog.askopenfilename(
+            title="Select video",
+            filetypes=[("Video files", "*.mp4 *.avi *.mov *.mkv *.wmv *.m4v"), ("All files", "*.*")],
+        )
+        if not path:
+            return
+        self.video_path = path
+        self.file_label.config(text=os.path.basename(path), fg=FG_TEXT)
+        if not self.loading:
+            self.count_label.config(text=f"Model ready ({self.model_device})" if self.model is not None else "")
+        cap = cv2.VideoCapture(path)
+        ok, frame = cap.read()
+        cap.release()
+        if ok:
+            self._show_frame(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+        else:
+            self.file_label.config(text="Could not read video", fg=DANGER)
+            self.video_path = None
+        self._update_buttons()
+
+    def start(self):
+        if not self.video_path or self.running or self.model is None:
+            return
+        self.running = True
+        self.locked_id = None
+        self.last_tracks = []
+        self._update_buttons()
+        self.worker = threading.Thread(target=self._process_video, args=(self.video_path,), daemon=True)
+        self.worker.start()
+
+    def stop(self):
+        self.running = False
+        self._update_buttons()
+
+    def quit(self):
+        self.running = False
+        self.root.destroy()
+
+    def _check_gpu(self):
+        try:
+            import torch
+            self.gpu_available = bool(torch.cuda.is_available())
+        except Exception:
+            self.gpu_available = False
+
+    def _apply_gpu_check(self):
+        self.gpu_checked = True
+        if self.gpu_available:
+            self.device_menu["menu"].entryconfig("GPU", state="normal")
+            if self.model is None and not self.loading:
+                self.device_var.set("GPU")
+
+    def load_model(self):
+        if self.loading or self.running:
+            return
+        device = self.device_var.get()
+        if self.model is not None and device == self.model_device:
+            return
+        self.model = None
+        self.model_device = None
+        self.loading = True
+        self.count_label.config(text="Loading model...")
+        self.progress.pack(side="right", padx=(0, 12))
+        self.progress.start(12)
+        self._update_buttons()
+        threading.Thread(target=self._load_model_worker, args=(device,), daemon=True).start()
+
+    def _load_model_worker(self, device):
+        try:
+            os.environ["RF_HOME"] = APP_DIR
+            from rfdetr import RFDETRMedium
+            from rfdetr.assets.coco_classes import COCO_CLASSES
+            if device == "GPU":
+                import torch
+                torch.cuda.empty_cache()
+            model = RFDETRMedium(device="cuda" if device == "GPU" else "cpu")
+            self.class_names = COCO_CLASSES
+            self.model_device = device
+            self.model = model
+            self.load_result = ""
+        except Exception as exc:
+            try:
+                with open(os.path.join(APP_DIR, "error.log"), "a", encoding="utf-8") as log:
+                    log.write(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] Load Model ({device})\n")
+                    log.write(traceback.format_exc())
+                    log.write("\n")
+            except OSError:
+                pass
+            self.load_result = (str(exc)[:100] or type(exc).__name__) + " (see error.log)"
+
+    def _on_model_loaded(self, error):
+        self.loading = False
+        self.progress.stop()
+        self.progress.pack_forget()
+        if error:
+            self.count_label.config(text=f"Model error: {error}", fg=DANGER)
+        else:
+            self.count_label.config(text=f"Model ready ({self.model_device})", fg=FG_TEXT)
+        self._update_buttons()
+
+    def _process_video(self, path):
+        cap = cv2.VideoCapture(path)
+        fps = cap.get(cv2.CAP_PROP_FPS)
+        if not fps or fps <= 1 or fps > 240:
+            fps = 30.0
+        tracker = ByteTrackTracker(
+            lost_track_buffer=int(fps * TRACK_MEMORY_SECONDS),
+            frame_rate=fps,
+            track_activation_threshold=THRESHOLD,
+            high_conf_det_threshold=THRESHOLD,
+        )
+        shared = {"frame": None, "frame_index": 0, "result_index": -1, "items": [], "error": None, "fps": fps}
+        mutex = threading.Lock()
+        wake = threading.Event()
+        done = threading.Event()
+        inference = threading.Thread(
+            target=self._inference_loop, args=(tracker, shared, mutex, wake, done), daemon=True,
+        )
+        inference.start()
+
+        frame_time = 1.0 / fps
+        start_time = time.perf_counter()
+        index = 0
+        current_lock = None
+        last_box = None
+        last_name = ""
+        last_seen = -1
+
+        while self.running:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            every = self.detect_every
+            with mutex:
+                if every <= 0 or index % every == 0:
+                    shared["frame"] = frame
+                    shared["frame_index"] = index
+                items = shared["items"]
+                result_index = shared["result_index"]
+                error = shared["error"]
+            wake.set()
+            if error:
+                self._post(None, f"Detection error: {error}")
+                break
+
+            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            locked = self.locked_id
+            if locked != current_lock:
+                current_lock = locked
+                found = next((it for it in items if it[0] == locked), None)
+                if found is not None:
+                    last_box, last_name, last_seen = found[1], found[2], result_index
+                else:
+                    last_box, last_name, last_seen = None, "", -1
+
+            if locked is None:
+                counts = {key: 0 for key in TARGET_CLASSES}
+                for tid, box, name, conf in items:
+                    counts[name] += 1
+                    self._draw_box(rgb, box, self._distance_label(box, name, rgb.shape[1]), BOX_COLORS[name])
+                text = "   ".join(f"{TARGET_CLASSES[k]}s: {v}" for k, v in counts.items())
+            else:
+                target = next((it for it in items if it[0] == locked), None)
+                if target is not None:
+                    _, last_box, last_name, _ = target
+                    last_seen = result_index
+                    self._draw_box(rgb, last_box, self._distance_label(last_box, last_name, rgb.shape[1]), BOX_COLORS[last_name])
+                    text = f"Locked: {TARGET_CLASSES[last_name]} #{locked}"
+                elif last_box is not None and (result_index - last_seen) / fps <= LOST_GRACE_SECONDS:
+                    self._draw_box(rgb, last_box, self._distance_label(last_box, last_name, rgb.shape[1]), BOX_COLORS[last_name])
+                    text = f"Locked: {TARGET_CLASSES[last_name]} #{locked}"
+                else:
+                    self._draw_banner(rgb, "Target lost")
+                    text = f"Target lost - searching for #{locked}"
+            self._post(rgb, text)
+
+            index += 1
+            delay = start_time + index * frame_time - time.perf_counter()
+            if delay > 0:
+                time.sleep(delay)
+
+        done.set()
+        wake.set()
+        inference.join()
+        cap.release()
+        self.running = False
+        self.video_finished = True
+
+    def _inference_loop(self, tracker, shared, mutex, wake, done):
+        state = {"id": None, "hist": None, "box": None, "name": "", "seen": set(), "lost_since": None, "fps": shared["fps"]}
+        while not done.is_set():
+            if not wake.wait(0.1):
+                continue
+            with mutex:
+                frame = shared["frame"]
+                frame_index = shared["frame_index"]
+                shared["frame"] = None
+                wake.clear()
+            if frame is None or done.is_set():
+                continue
+            try:
+                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                detections = self.model.predict(Image.fromarray(rgb), threshold=THRESHOLD, include_source_image=False)
+                names = np.array([self.class_names.get(int(c), "") for c in detections.class_id])
+                mask = np.isin(names, list(TARGET_CLASSES)) if len(names) else np.zeros(0, dtype=bool)
+                tracked = tracker.update(detections[mask])
+                items = []
+                for box, class_id, conf, tid in zip(tracked.xyxy, tracked.class_id, tracked.confidence, tracked.tracker_id):
+                    items.append((int(tid), box.copy(), self.class_names.get(int(class_id), ""), float(conf)))
+            except Exception as exc:
+                with mutex:
+                    shared["error"] = str(exc)[:120] or type(exc).__name__
+                return
+            with mutex:
+                shared["items"] = items
+                shared["result_index"] = frame_index
+            self._follow_target(rgb, items, frame_index, state)
+            self.last_tracks = [(tid, box) for tid, box, _, _ in items if tid >= 0]
+            self._report_target(items, rgb.shape[1])
+
+    @staticmethod
+    def _color_signature(rgb, box):
+        h, w = rgb.shape[:2]
+        x1, y1, x2, y2 = box
+        mx, my = (x2 - x1) * 0.15, (y2 - y1) * 0.15
+        x1, y1 = int(max(0, x1 + mx)), int(max(0, y1 + my))
+        x2, y2 = int(min(w, x2 - mx)), int(min(h, y2 - my))
+        if x2 - x1 < 2 or y2 - y1 < 2:
+            return None
+        hsv = cv2.cvtColor(np.ascontiguousarray(rgb[y1:y2, x1:x2]), cv2.COLOR_RGB2HSV)
+        hist = cv2.calcHist([hsv], [0, 1], None, [16, 8], [0, 180, 0, 256])
+        cv2.normalize(hist, hist, 1.0, 0.0, cv2.NORM_L1)
+        return hist
+
+    def _follow_target(self, rgb, items, frame_index, state):
+        locked = self.locked_id
+        if locked is None:
+            state.update(id=None, hist=None, box=None, name="", lost_since=None)
+            state["seen"] = set()
+            return
+        current_ids = {tid for tid, _, _, _ in items if tid >= 0}
+        target = next((it for it in items if it[0] == locked), None)
+        if locked != state["id"]:
+            if target is None:
+                return
+            state.update(id=locked, hist=self._color_signature(rgb, target[1]), lost_since=None)
+            state["seen"] = set()
+        if target is not None:
+            _, box, name, _ = target
+            hist = self._color_signature(rgb, box)
+            if hist is not None:
+                state["hist"] = hist if state["hist"] is None else cv2.addWeighted(state["hist"], 0.9, hist, 0.1, 0)
+            state.update(box=box, name=name, lost_since=None)
+            state["seen"] |= current_ids - {locked}
+            return
+        if state["box"] is None or state["hist"] is None:
+            return
+        if state["lost_since"] is None:
+            state["lost_since"] = frame_index
+        lost_seconds = (frame_index - state["lost_since"]) / state["fps"]
+        width = rgb.shape[1]
+        radius = REID_BASE_RADIUS + REID_RADIUS_GROWTH * lost_seconds
+        ox1, oy1, ox2, oy2 = state["box"]
+        ocx, ocy, ow = (ox1 + ox2) / 2, (oy1 + oy2) / 2, max(ox2 - ox1, 1.0)
+        best = None
+        for tid, box, name, _ in items:
+            if tid < 0 or tid in state["seen"] or name != state["name"]:
+                continue
+            ratio = max(box[2] - box[0], 1.0) / ow
+            if not (1 / REID_SIZE_RATIO <= ratio <= REID_SIZE_RATIO):
+                continue
+            distance = np.hypot((box[0] + box[2]) / 2 - ocx, (box[1] + box[3]) / 2 - ocy) / width
+            if distance > radius:
+                continue
+            hist = self._color_signature(rgb, box)
+            if hist is None:
+                continue
+            color = cv2.compareHist(state["hist"], hist, cv2.HISTCMP_BHATTACHARYYA)
+            if color > REID_MAX_COLOR_DISTANCE:
+                continue
+            score = color + 0.5 * distance + 0.5 * abs(np.log(ratio))
+            if best is None or score < best[0]:
+                best = (score, tid, box)
+        if best is not None and self.locked_id == locked:
+            self.locked_id = best[1]
+            state.update(id=best[1], box=best[2], lost_since=None)
+
+    def _report_target(self, items, frame_width):
+        locked = self.locked_id
+        if locked is None:
+            return
+        target = next((it for it in items if it[0] == locked), None)
+        if target is None:
+            return
+        _, box, name, _ = target
+        x = int((box[0] + box[2]) / 2)
+        y = int((box[1] + box[3]) / 2)
+        distance = self._distance(box, name, frame_width)
+        print(f"X={x} Y={y} D={distance:.1f}m", flush=True)
+        try:
+            self.udp.sendto(f"{x},{y},{distance:.1f}".encode("ascii"), (UDP_HOST, UDP_PORT))
+        except OSError:
+            pass
+
+    @staticmethod
+    def _draw_box(img, box, label, color):
+        x1, y1, x2, y2 = map(int, box)
+        thickness = max(1, img.shape[1] // 1920)
+        cv2.rectangle(img, (x1, y1), (x2, y2), color, thickness)
+        scale = max(0.5, img.shape[1] / 1600)
+        (tw, th), base = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, scale, 1)
+        ty = max(y1, th + base + 4)
+        cv2.rectangle(img, (x1, ty - th - base - 4), (x1 + tw + 6, ty), color, -1)
+        cv2.putText(img, label, (x1 + 3, ty - base - 2), cv2.FONT_HERSHEY_SIMPLEX, scale, (18, 18, 18), 1, cv2.LINE_AA)
+
+    @staticmethod
+    def _draw_banner(img, text):
+        scale = max(0.8, img.shape[1] / 900)
+        thickness = max(2, int(scale * 2))
+        (tw, th), base = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, thickness)
+        pad = int(10 * scale)
+        cv2.rectangle(img, (0, 0), (tw + pad * 2, th + base + pad * 2), (18, 18, 18), -1)
+        cv2.putText(img, text, (pad, th + pad), cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 102, 0), thickness, cv2.LINE_AA)
+
+    def _post(self, frame, text):
+        try:
+            if self.frames.full():
+                self.frames.get_nowait()
+            self.frames.put_nowait((frame, text))
+        except queue.Empty:
+            pass
+
+    def _poll_frames(self):
+        if not self.gpu_checked and self.gpu_available is not None:
+            self._apply_gpu_check()
+        if self.video_finished:
+            self.video_finished = False
+            self._update_buttons()
+        if self.load_result is not None:
+            error, self.load_result = self.load_result, None
+            self._on_model_loaded(error)
+        try:
+            frame, text = self.frames.get_nowait()
+            if frame is not None:
+                self._show_frame(frame)
+            self.count_label.config(text=text, fg=FG_TEXT)
+        except queue.Empty:
+            pass
+        except tk.TclError:
+            return
+        self.root.after(15, self._poll_frames)
+
+    def _show_frame(self, rgb):
+        cw = max(self.canvas.winfo_width(), 1)
+        ch = max(self.canvas.winfo_height(), 1)
+        h, w = rgb.shape[:2]
+        scale = min(cw / w, ch / h)
+        size = (max(int(w * scale), 1), max(int(h * scale), 1))
+        img = Image.fromarray(np.ascontiguousarray(rgb)).resize(size, Image.BILINEAR)
+        self.view = (scale, (cw - size[0]) / 2, (ch - size[1]) / 2)
+        self.photo = ImageTk.PhotoImage(img)
+        self.canvas.delete("all")
+        self.canvas.create_image(cw // 2, ch // 2, image=self.photo, anchor="center")
+
+
+def main():
+    root = tk.Tk()
+    VehicleDetectorApp(root)
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()

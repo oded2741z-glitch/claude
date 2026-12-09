@@ -95,6 +95,10 @@ class VehicleDetectorApp:
         self.fov = DEFAULT_FOV
         self.detect_every = 0
         self.config = self._load_config()
+        self.console_mode = False
+        self.restore_requested = False
+        self.quit_requested = False
+        self.status_text = ""
         self.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
         self._build_ui()
@@ -193,6 +197,7 @@ class VehicleDetectorApp:
         tk.Label(toolbar, text="frames", bg=BG_BAR, fg=FG_MUTED, font=("Segoe UI", 10)).pack(side="left", padx=(4, 0))
         self._button(toolbar, "Quit", self.quit, fg=DANGER).pack(side="right", padx=4)
         self._button(toolbar, "Config", self.open_config).pack(side="right", padx=4)
+        self._button(toolbar, "Console", self.enter_console).pack(side="right", padx=4)
 
         self.canvas = tk.Canvas(
             self.root, bg=BG_PANEL, highlightthickness=1, highlightbackground=BG_BAR,
@@ -256,6 +261,39 @@ class VehicleDetectorApp:
         if best is not None:
             self.locked_id = best[1]
             self._update_buttons()
+
+    def _event(self, message):
+        if self.console_mode:
+            print(f"[{datetime.now():%H:%M:%S}] {message}", flush=True)
+
+    def enter_console(self):
+        if self.console_mode:
+            return
+        if sys.stdin is None or not hasattr(sys.stdin, "readline"):
+            self.count_label.config(text="Console mode needs a console window", fg=DANGER)
+            return
+        self.console_mode = True
+        self.root.withdraw()
+        self._event("Console mode - press Enter to return to the window, or type q and Enter to quit")
+        if self.status_text:
+            self._event(f"Status: {self.status_text}")
+        threading.Thread(target=self._console_input, daemon=True).start()
+
+    def _console_input(self):
+        try:
+            line = sys.stdin.readline()
+        except Exception:
+            line = ""
+        if line.strip().lower() == "q":
+            self.quit_requested = True
+        else:
+            self.restore_requested = True
+
+    def _leave_console(self):
+        self._event("Window mode")
+        self.console_mode = False
+        self.root.deiconify()
+        self.root.lift()
 
     @staticmethod
     def _load_config():
@@ -540,6 +578,7 @@ class VehicleDetectorApp:
         last_box = None
         last_name = ""
         last_seen = -1
+        status = None
 
         while self.running:
             ok, frame = cap.read()
@@ -556,10 +595,13 @@ class VehicleDetectorApp:
                 error = shared["error"]
             wake.set()
             if error:
+                self._event(f"Detection error: {error}")
                 self._post(None, f"Detection error: {error}")
                 break
 
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            show = not self.console_mode
+            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB) if show else None
+            width = frame.shape[1]
             locked = self.locked_id
             if locked != current_lock:
                 current_lock = locked
@@ -573,22 +615,38 @@ class VehicleDetectorApp:
                 counts = {key: 0 for key in TARGET_CLASSES}
                 for tid, box, name, conf in items:
                     counts[name] += 1
-                    self._draw_box(rgb, box, self._distance_label(box, name, rgb.shape[1]), BOX_COLORS[name])
+                    if show:
+                        self._draw_box(rgb, box, self._distance_label(box, name, width), BOX_COLORS[name])
                 text = "   ".join(f"{TARGET_CLASSES[k]}s: {v}" for k, v in counts.items())
+                new_status = None
             else:
                 target = next((it for it in items if it[0] == locked), None)
                 if target is not None:
                     _, last_box, last_name, _ = target
                     last_seen = result_index
-                    self._draw_box(rgb, last_box, self._distance_label(last_box, last_name, rgb.shape[1]), BOX_COLORS[last_name])
+                    if show:
+                        self._draw_box(rgb, last_box, self._distance_label(last_box, last_name, width), BOX_COLORS[last_name])
                     text = f"Locked: {TARGET_CLASSES[last_name]} #{locked}" + (" [crop]" if cropped else "")
+                    new_status = ("locked", locked)
                 elif last_box is not None and (result_index - last_seen) / fps <= LOST_GRACE_SECONDS:
-                    self._draw_box(rgb, last_box, self._distance_label(last_box, last_name, rgb.shape[1]), BOX_COLORS[last_name])
+                    if show:
+                        self._draw_box(rgb, last_box, self._distance_label(last_box, last_name, width), BOX_COLORS[last_name])
                     text = f"Locked: {TARGET_CLASSES[last_name]} #{locked}"
+                    new_status = ("locked", locked)
                 else:
-                    self._draw_banner(rgb, "Target lost")
+                    if show:
+                        self._draw_banner(rgb, "Target lost")
                     text = f"Target lost - searching for #{locked}"
-            self._post(rgb, text)
+                    new_status = ("lost", locked)
+            if new_status != status:
+                if new_status is not None and new_status[0] == "lost":
+                    self._event(f"Target lost #{locked} - searching")
+                elif new_status is not None and status is not None and status[0] == "lost" and status[1] == locked:
+                    self._event(f"Target found again #{locked}")
+                status = new_status
+            self.status_text = text
+            if show:
+                self._post(rgb, text)
 
             index += 1
             delay = start_time + index * frame_time - time.perf_counter()
@@ -599,6 +657,7 @@ class VehicleDetectorApp:
         wake.set()
         inference.join()
         cap.release()
+        self._event("End of video - press Enter to return to the window")
         self.running = False
         self.video_finished = True
 
@@ -711,6 +770,7 @@ class VehicleDetectorApp:
         if best is not None and self.locked_id == locked:
             self.locked_id = best[1]
             state.update(id=best[1], box=best[2], lost_since=None)
+            self._event(f"Target re-acquired #{locked} -> #{best[1]}")
 
     def _report_target(self, items, frame_width):
         locked = self.locked_id
@@ -723,7 +783,8 @@ class VehicleDetectorApp:
         x = int((box[0] + box[2]) / 2)
         y = int((box[1] + box[3]) / 2)
         distance = self._distance(box, name, frame_width)
-        print(f"X={x} Y={y} D={distance:.1f}m", flush=True)
+        if not self.console_mode:
+            print(f"X={x} Y={y} D={distance:.1f}m", flush=True)
         try:
             self.udp.sendto(f"{x},{y},{distance:.1f}".encode("ascii"), (UDP_HOST, UDP_PORT))
         except OSError:
@@ -758,6 +819,12 @@ class VehicleDetectorApp:
             pass
 
     def _poll_frames(self):
+        if self.quit_requested:
+            self.quit()
+            return
+        if self.restore_requested:
+            self.restore_requested = False
+            self._leave_console()
         if not self.gpu_checked and self.gpu_available is not None:
             self._apply_gpu_check()
         if self.video_finished:

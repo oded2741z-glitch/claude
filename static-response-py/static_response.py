@@ -1840,20 +1840,30 @@ class Renderer:
         w, h = self.win_w, self.win_h
         p = clamp((now_ms() - sc["start"]) / sc["dur"], 0, 1)
         g.fill((0, 0, 0))
+        calm = sc["player"] is not None and sc["player"].t < SCARE_HIT
+        if sc["player"]:
+            p = clamp((sc["player"].t - SCARE_HIT) / max(0.1, A.scare.duration - SCARE_HIT), 0, 1)
         zoom, ox, oy = 1.1 + p * 0.4, rand(-1, 1) * 30, rand(-1, 1) * 30
+        if calm:
+            zoom, ox, oy = 1.0, 0, 0
         if sc["player"]:
             rgb = A.scare.rgb(sc["player"].t)
             ih, iw = rgb.shape[:2]
             k = min(w / iw, h / ih) * zoom
             dw, dh = max(1, int(iw * k)), max(1, int(ih * k))
             rgb = cv2.resize(rgb, (dw, dh), interpolation=cv2.INTER_LINEAR)
-            if random.random() < 0.25:
+            if calm:
+                pass
+            elif random.random() < 0.25:
                 rgb = cv2.addWeighted(rgb, 1.8 * 1.3, rgb, 0, 127.5 * (1 - 1.8) * 1.3)
             else:
                 rgb = cv2.addWeighted(rgb, 1.25, rgb, 0, 127.5 * (1 - 1.25))
             x, y = (w - dw) / 2 + ox, (h - dh) / 2 + oy
             g.blit(rgb_surface(rgb), (int(x), int(y)))
             feather(g, x, y, dw, dh)
+            if calm:
+                self.screen.blit(g, (0, 0))
+                return
         elif sc["face"] is not None:
             x, y, dw, dh = draw_cover(g, sc["face"], w, h, zoom, ox, oy, True)
             feather(g, x, y, dw, dh)
@@ -2003,11 +2013,14 @@ def jumpscare():
         pl = S.scare_player
         pl.seek(0)
         pl.play()
-        S.scare = dict(start=now_ms(), dur=2600 if A.scream else 1500, player=pl, face=None)
+        S.scare = dict(start=now_ms(), dur=int(A.scare.duration * 1000), player=pl, face=None)
+        yield int(SCARE_HIT * 1000)
+        play_scream()
+        yield S.scare["dur"] - int(SCARE_HIT * 1000)
     else:
         S.scare = dict(start=now_ms(), dur=2600 if A.scream else 1500, player=None, face=random.choice(A.faces) if A.faces else None)
-    play_scream()
-    yield S.scare["dur"]
+        play_scream()
+        yield S.scare["dur"]
     if S.scare["player"]:
         S.scare["player"].pause()
     S.scare = None
@@ -2583,6 +2596,7 @@ def stage_clown(intro=True):
 TURN_TIME = 800
 TV_SCREEN = (0.4135, 0.284, 0.5835, 0.514)
 HOUR_LEN = (300.0, 360.0)
+SCARE_HIT = 1.27
 NIGHT_HOURS = 7
 CHANGES = ["W1", "D1", "C1", "B1", "S1", "S6", "S2", "S3", "S4", "S5", "H1", "T1", "K1", "U1", "R1", "N1", "L1", "X1"]
 CHANGES_BOLD = ["W1", "D1", "C1", "B1", "S1", "S6"]

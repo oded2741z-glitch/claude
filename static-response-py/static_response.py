@@ -2941,7 +2941,7 @@ def continue_segments():
 
 
 SEGMENTS = build_segments()
-DEV_PICKS = ["QUESTIONS", "ACTIONS", "CLOWN GAME", "NIGHT", "STORY", "JUMPSCARE"]
+DEV_PICKS = ["QUESTIONS", "ACTIONS", "CLOWN GAME", "NIGHT", "LAST HOUR", "STORY", "JUMPSCARE"]
 
 
 def test_jumpscare():
@@ -2999,6 +2999,10 @@ def test_segment(label):
         return
     if label == "NIGHT":
         RUN.start(begin([(hour_label(h), (lambda h=h: play_hour(h, h == 0, save=False))) for h in range(NIGHT_HOURS)], show_intro))
+        return
+    if label == "LAST HOUR":
+        h = NIGHT_HOURS - 1
+        RUN.start(begin([(hour_label(h), (lambda: play_hour(h, False, save=False)))], show_intro))
         return
     if label == "CLOWN GAME":
         seg = (label, stage_clown)

@@ -185,8 +185,8 @@ def save_watchlist(items):
 def fetch_prices(symbols):
     try:
         import yfinance as yf
-    except ImportError:
-        return {}, "yfinance is not installed. Run: pip install yfinance"
+    except Exception as e:
+        return {}, f"Could not load yfinance ({e}). Run: \"{sys.executable}\" -m pip install yfinance"
     prices = {}
     failed = []
     for symbol in symbols:

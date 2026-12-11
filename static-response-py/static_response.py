@@ -1843,6 +1843,20 @@ class Renderer:
         w, h = self.win_w, self.win_h
         p = clamp((now_ms() - sc["start"]) / sc["dur"], 0, 1)
         g.fill((0, 0, 0))
+        if sc.get("clean"):
+            clip = sc["clip"]
+            t = min(clip.duration, (now_ms() - sc["start"]) / 1000)
+            key = (id(clip), clip.index(t), w, h)
+            if sc.get("key") != key:
+                fr = clip.frame(t)
+                iw, ih = fr.get_size()
+                k = min(w / iw, h / ih)
+                sc["img"] = pygame.transform.smoothscale(fr, (max(1, int(iw * k)), max(1, int(ih * k))))
+                sc["key"] = key
+            img = sc["img"]
+            g.blit(img, ((w - img.get_width()) // 2, (h - img.get_height()) // 2))
+            self.screen.blit(g, (0, 0))
+            return
         clip = sc.get("clip", A.scare)
         calm = sc["player"] is not None and sc["player"].t < SCARE_HIT and not sc.get("clean")
         if sc["player"]:

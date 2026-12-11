@@ -223,7 +223,7 @@ def save_settings(settings):
 def setup_styles():
     style = ttk.Style()
     style.theme_use("clam")
-    style.configure("Dark.TNotebook", background=BG_BAR, borderwidth=0, tabmargins=(0, 0, 0, 0))
+    style.configure("Dark.TNotebook", background=BG_BAR, borderwidth=0, bordercolor=BG_BAR, lightcolor=BG_BAR, darkcolor=BG_BAR, tabmargins=(0, 0, 0, 0))
     style.configure(
         "Dark.TNotebook.Tab",
         background=BG_BUTTON,

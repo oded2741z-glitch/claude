@@ -117,6 +117,10 @@ def format_percent(value):
     return text
 
 
+def format_amount(value):
+    return f"{value:,.2f}".rstrip("0").rstrip(".")
+
+
 def make_panel(parent, expand=False):
     panel = tk.Frame(parent, bg=BG_PANEL, highlightthickness=1, highlightbackground=BG_BAR)
     panel.pack(fill="both" if expand else "x", expand=expand, pady=(8, 0))
@@ -328,6 +332,8 @@ class SiteLauncher:
         protect_tab = tk.Frame(notebook, bg=BG_BAR)
         notebook.add(losses_tab, text="Losses")
         notebook.add(protect_tab, text="Protect Profits")
+        position_tab = tk.Frame(notebook, bg=BG_BAR)
+        notebook.add(position_tab, text="Position Size")
 
         self.list_frame = tk.Frame(sites_tab, bg=BG_PANEL, highlightthickness=1, highlightbackground=BG_BAR)
         self.list_frame.pack(fill="both", expand=True, pady=(8, 0))
@@ -405,6 +411,7 @@ class SiteLauncher:
 
         self.build_losses_tab(losses_tab)
         self.build_protect_tab(protect_tab)
+        self.build_position_tab(position_tab)
 
         bottom = tk.Frame(root, bg=BG_BAR)
         bottom.pack(fill="x", padx=8, pady=8)
@@ -630,6 +637,71 @@ class SiteLauncher:
                 if shares is not None and shares > 0:
                     text += f"  ({(trail_price - entry) * shares:+,.2f})"
                 self.stop_results["locked"].config(text=text, fg=ACCENT if percent >= 0 else FG_MUTED)
+
+    def build_position_tab(self, tab):
+        inputs_panel = make_panel(tab)
+        inputs_panel.columnconfigure(1, weight=1)
+        tk.Label(inputs_panel, text="Risk Small. Trade Real Size.", bg=BG_PANEL, fg=ACCENT, font=FONT_TITLE, anchor="w").grid(row=0, column=0, columnspan=2, sticky="w", padx=12, pady=(12, 0))
+        tk.Label(inputs_panel, text="The risk % is your max loss if the stop is hit, not your position size.", bg=BG_PANEL, fg=FG_MUTED, font=FONT, anchor="w", justify="left", wraplength=380).grid(row=1, column=0, columnspan=2, sticky="w", padx=12, pady=(2, 8))
+        self.position_inputs = {}
+        fields = [
+            ("account", "Account", "10000"),
+            ("risk", "Risk per trade %", "2"),
+            ("stop", "Stop below entry %", "8"),
+        ]
+        for row, (key, label, default) in enumerate(fields, start=2):
+            last = row == len(fields) + 1
+            tk.Label(inputs_panel, text=label, bg=BG_PANEL, fg=FG_MUTED, font=FONT).grid(row=row, column=0, sticky="w", padx=12, pady=(3, 12 if last else 3))
+            entry = make_entry(inputs_panel)
+            entry.insert(0, default)
+            entry.grid(row=row, column=1, sticky="ew", padx=(0, 12), pady=(3, 12 if last else 3), ipady=3)
+            entry.bind("<KeyRelease>", self.calculate_position)
+            self.position_inputs[key] = entry
+
+        tiles_panel = make_panel(tab, expand=True)
+        tiles_grid = tk.Frame(tiles_panel, bg=BG_PANEL)
+        tiles_grid.pack(fill="x", padx=12, pady=12)
+        tiles_grid.columnconfigure((0, 1, 2), weight=1, uniform="tile")
+        tiles = [
+            ("account", "ACCOUNT", FG_TEXT),
+            ("risk", "RISK PER TRADE", ACCENT),
+            ("max_loss", "MAX LOSS", ACCENT),
+            ("stop", "STOP BELOW ENTRY", ACCENT),
+            ("position", "POSITION", FG_TEXT),
+            ("share", "OF THE ACCOUNT", FG_TEXT),
+        ]
+        self.position_tiles = {}
+        for index, (key, caption, color) in enumerate(tiles):
+            tile = tk.Frame(tiles_grid, bg=BG_PANEL)
+            tile.grid(row=index // 3, column=index % 3, sticky="nsew", padx=(0, 8), pady=(0, 12))
+            value = tk.Label(tile, text="-", bg=BG_PANEL, fg=color, font=("Segoe UI", 17, "bold"), anchor="w")
+            value.pack(fill="x")
+            tk.Label(tile, text=caption, bg=BG_PANEL, fg=FG_MUTED, font=("Segoe UI", 8, "bold"), anchor="w").pack(fill="x")
+            self.position_tiles[key] = value
+        tk.Label(tiles_panel, text="Stop at 2\u00d7 the 14-day ATR. Too wide? Buy fewer shares. Don't tighten the stop.", bg=BG_PANEL, fg=FG_TEXT, font=FONT, anchor="w", justify="left", wraplength=380).pack(fill="x", padx=12, pady=(0, 12))
+        self.calculate_position()
+
+    def calculate_position(self, event=None):
+        account = parse_number(self.position_inputs["account"])
+        risk = parse_number(self.position_inputs["risk"])
+        stop = parse_number(self.position_inputs["stop"])
+        for label in self.position_tiles.values():
+            label.config(text="-")
+        if account is not None and account > 0:
+            self.position_tiles["account"].config(text=format_amount(account))
+        if risk is not None and 0 < risk <= 100:
+            self.position_tiles["risk"].config(text=f"{format_percent(risk)}%")
+        if stop is not None and 0 < stop <= 100:
+            self.position_tiles["stop"].config(text=f"{format_percent(stop)}%")
+        if account is None or account <= 0 or risk is None or not 0 < risk <= 100:
+            return
+        max_loss = account * risk / 100
+        self.position_tiles["max_loss"].config(text=format_amount(max_loss))
+        if stop is None or not 0 < stop <= 100:
+            return
+        position = max_loss / (stop / 100)
+        self.position_tiles["position"].config(text=format_amount(position))
+        self.position_tiles["share"].config(text=f"{format_percent(position / account * 100)}%")
 
     def schedule_rules_save(self, event=None):
         if self.rules_save_job is not None:

@@ -1,6 +1,9 @@
 import json
 import os
+import queue
 import sys
+import threading
+import time
 import webbrowser
 import tkinter as tk
 from tkinter import messagebox, ttk
@@ -20,6 +23,9 @@ DATA_FILE = os.path.join(BASE_DIR, "sites.json")
 NOTES_FILE = os.path.join(BASE_DIR, "notes.txt")
 SETTINGS_FILE = os.path.join(BASE_DIR, "settings.json")
 RULES_FILE = os.path.join(BASE_DIR, "rules.txt")
+WATCHLIST_FILE = os.path.join(BASE_DIR, "watchlist.json")
+WATCHLIST_MAX = 3
+REFRESH_MS = 60000
 
 LOSS_ROWS = [10, 25, 50, 60, 75]
 
@@ -154,6 +160,45 @@ def make_scrolled_text(parent, height):
     text.pack(side="left", fill="both", expand=True)
     scrollbar.config(command=text.yview)
     return holder, text
+
+
+def load_watchlist():
+    try:
+        with open(WATCHLIST_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, list):
+            items = [s for s in data if isinstance(s, dict) and {"symbol", "target", "exit"} <= s.keys()]
+            return items[:WATCHLIST_MAX]
+    except (OSError, json.JSONDecodeError):
+        pass
+    return []
+
+
+def save_watchlist(items):
+    try:
+        with open(WATCHLIST_FILE, "w", encoding="utf-8") as f:
+            json.dump(items, f, indent=2)
+    except OSError as e:
+        messagebox.showerror("Error", f"Could not save watchlist:\n{e}")
+
+
+def fetch_prices(symbols):
+    try:
+        import yfinance as yf
+    except ImportError:
+        return {}, "yfinance is not installed. Run: pip install yfinance"
+    prices = {}
+    failed = []
+    for symbol in symbols:
+        try:
+            price = yf.Ticker(symbol).fast_info["last_price"]
+            if price is None:
+                raise ValueError("no price")
+            prices[symbol] = float(price)
+        except Exception:
+            failed.append(symbol)
+    error = f"Could not get price for: {', '.join(failed)}" if failed else None
+    return prices, error
 
 
 def load_settings():
@@ -334,6 +379,8 @@ class SiteLauncher:
         notebook.add(protect_tab, text="Protect Profits")
         position_tab = tk.Frame(notebook, bg=BG_BAR)
         notebook.add(position_tab, text="Position Size")
+        watchlist_tab = tk.Frame(notebook, bg=BG_BAR)
+        notebook.add(watchlist_tab, text="Watchlist")
 
         self.list_frame = tk.Frame(sites_tab, bg=BG_PANEL, highlightthickness=1, highlightbackground=BG_BAR)
         self.list_frame.pack(fill="both", expand=True, pady=(8, 0))
@@ -412,6 +459,7 @@ class SiteLauncher:
         self.build_losses_tab(losses_tab)
         self.build_protect_tab(protect_tab)
         self.build_position_tab(position_tab)
+        self.build_watchlist_tab(watchlist_tab)
 
         bottom = tk.Frame(root, bg=BG_BAR)
         bottom.pack(fill="x", padx=8, pady=8)
@@ -702,6 +750,139 @@ class SiteLauncher:
         position = max_loss / (stop / 100)
         self.position_tiles["position"].config(text=format_amount(position))
         self.position_tiles["share"].config(text=f"{format_percent(position / account * 100)}%")
+
+    def build_watchlist_tab(self, tab):
+        self.watchlist = load_watchlist()
+        self.prices = {}
+        self.price_queue = queue.Queue()
+        self.fetching = False
+
+        self.cards_frame = make_panel(tab, expand=True)
+
+        add_panel = make_panel(tab)
+        add_panel.columnconfigure(1, weight=1)
+        self.watch_inputs = {}
+        fields = [("symbol", "Symbol"), ("target", "Target price"), ("exit", "Exit price")]
+        for row, (key, label) in enumerate(fields):
+            tk.Label(add_panel, text=label, bg=BG_PANEL, fg=FG_MUTED, font=FONT).grid(row=row, column=0, sticky="w", padx=12, pady=(8 if row == 0 else 3, 3))
+            entry = make_entry(add_panel)
+            entry.grid(row=row, column=1, sticky="ew", padx=(0, 12), pady=(8 if row == 0 else 3, 3), ipady=3)
+            entry.bind("<Return>", lambda e: self.add_stock())
+            self.watch_inputs[key] = entry
+        self.add_stock_button = make_button(add_panel, "Add", self.add_stock)
+        self.add_stock_button.grid(row=len(fields), column=1, sticky="e", padx=12, pady=(4, 8))
+
+        status_bar = tk.Frame(tab, bg=BG_BAR)
+        status_bar.pack(fill="x", pady=(8, 0))
+        make_button(status_bar, "Refresh", self.refresh_prices).pack(side="right")
+        self.watch_status = tk.Label(status_bar, text="", bg=BG_BAR, fg=FG_MUTED, font=FONT, anchor="w", justify="left", wraplength=300)
+        self.watch_status.pack(side="left", fill="x", expand=True)
+
+        self.render_watchlist()
+        self.refresh_prices()
+        self.root.after(REFRESH_MS, self.auto_refresh)
+
+    def render_watchlist(self):
+        for child in self.cards_frame.winfo_children():
+            child.destroy()
+        tk.Label(self.cards_frame, text=f"Watchlist ({len(self.watchlist)} / {WATCHLIST_MAX})", bg=BG_PANEL, fg=ACCENT, font=FONT_TITLE, anchor="w").pack(fill="x", padx=12, pady=(12, 4))
+        if not self.watchlist:
+            tk.Label(self.cards_frame, text="No stocks yet. Add one below.", bg=BG_PANEL, fg=FG_MUTED, font=FONT).pack(pady=20)
+        for index, item in enumerate(self.watchlist):
+            self.render_card(index, item)
+        state = "disabled" if len(self.watchlist) >= WATCHLIST_MAX else "normal"
+        self.add_stock_button.config(state=state)
+
+    def render_card(self, index, item):
+        price = self.prices.get(item["symbol"])
+        target = item["target"]
+        exit_price = item["exit"]
+        status_text = ""
+        status_color = FG_MUTED
+        border = BG_BAR
+        if price is not None:
+            if price >= target:
+                status_text, status_color, border = "TARGET HIT", ACCENT, ACCENT
+            elif price <= exit_price:
+                status_text, status_color, border = "EXIT HIT", DANGER, DANGER
+
+        card = tk.Frame(self.cards_frame, bg=BG_PANEL, highlightthickness=1, highlightbackground=border)
+        card.pack(fill="x", padx=12, pady=(4, 8))
+
+        top = tk.Frame(card, bg=BG_PANEL)
+        top.pack(fill="x", padx=10, pady=(8, 2))
+        tk.Label(top, text=item["symbol"], bg=BG_PANEL, fg=FG_TEXT, font=FONT_TITLE).pack(side="left")
+        make_button(top, "Delete", lambda i=index: self.delete_stock(i), fg=DANGER).pack(side="right")
+        price_text = format_number(price) if price is not None else "-"
+        price_color = status_color if status_text else FG_TEXT
+        tk.Label(top, text=price_text, bg=BG_PANEL, fg=price_color, font=("Segoe UI", 15, "bold")).pack(side="right", padx=(0, 10))
+
+        bottom = tk.Frame(card, bg=BG_PANEL)
+        bottom.pack(fill="x", padx=10, pady=(0, 8))
+        target_text = f"Target {format_number(target)}"
+        exit_text = f"Exit {format_number(exit_price)}"
+        if price is not None and price > 0:
+            target_text += f" ({(target - price) / price * 100:+.1f}%)"
+            exit_text += f" ({(exit_price - price) / price * 100:+.1f}%)"
+        tk.Label(bottom, text=target_text, bg=BG_PANEL, fg=FG_MUTED, font=FONT).pack(side="left")
+        tk.Label(bottom, text=exit_text, bg=BG_PANEL, fg=FG_MUTED, font=FONT).pack(side="left", padx=(12, 0))
+        if status_text:
+            tk.Label(bottom, text=status_text, bg=BG_PANEL, fg=status_color, font=("Segoe UI", 9, "bold")).pack(side="right")
+
+    def add_stock(self):
+        if len(self.watchlist) >= WATCHLIST_MAX:
+            messagebox.showwarning("Watchlist full", f"You can track up to {WATCHLIST_MAX} stocks.")
+            return
+        symbol = self.watch_inputs["symbol"].get().strip().upper()
+        target = parse_number(self.watch_inputs["target"])
+        exit_price = parse_number(self.watch_inputs["exit"])
+        if not symbol or target is None or exit_price is None or target <= 0 or exit_price <= 0:
+            messagebox.showwarning("Missing data", "Please enter a symbol, a target price and an exit price.")
+            return
+        if any(item["symbol"] == symbol for item in self.watchlist):
+            messagebox.showwarning("Duplicate", f"{symbol} is already in the watchlist.")
+            return
+        self.watchlist.append({"symbol": symbol, "target": target, "exit": exit_price})
+        save_watchlist(self.watchlist)
+        for entry in self.watch_inputs.values():
+            entry.delete(0, "end")
+        self.watch_inputs["symbol"].focus_set()
+        self.render_watchlist()
+        self.refresh_prices()
+
+    def delete_stock(self, index):
+        item = self.watchlist[index]
+        if messagebox.askyesno("Delete stock", f"Delete \"{item['symbol']}\"?"):
+            del self.watchlist[index]
+            save_watchlist(self.watchlist)
+            self.render_watchlist()
+
+    def refresh_prices(self):
+        if self.fetching or not self.watchlist:
+            return
+        self.fetching = True
+        self.watch_status.config(text="Updating prices...", fg=FG_MUTED)
+        symbols = [item["symbol"] for item in self.watchlist]
+        threading.Thread(target=lambda: self.price_queue.put(fetch_prices(symbols)), daemon=True).start()
+        self.root.after(200, self.check_prices)
+
+    def check_prices(self):
+        try:
+            prices, error = self.price_queue.get_nowait()
+        except queue.Empty:
+            self.root.after(200, self.check_prices)
+            return
+        self.fetching = False
+        self.prices.update(prices)
+        if error:
+            self.watch_status.config(text=error, fg=DANGER)
+        else:
+            self.watch_status.config(text=f"Last update: {time.strftime('%H:%M:%S')}", fg=FG_MUTED)
+        self.render_watchlist()
+
+    def auto_refresh(self):
+        self.refresh_prices()
+        self.root.after(REFRESH_MS, self.auto_refresh)
 
     def schedule_rules_save(self, event=None):
         if self.rules_save_job is not None:

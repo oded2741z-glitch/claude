@@ -15,7 +15,9 @@ DANGER = "#ff0000"
 FONT = ("Segoe UI", 10)
 FONT_TITLE = ("Segoe UI", 12, "bold")
 
-DATA_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sites.json")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_FILE = os.path.join(BASE_DIR, "sites.json")
+NOTES_FILE = os.path.join(BASE_DIR, "notes.txt")
 
 DEFAULT_SITES = [
     {"name": "Google", "url": "https://www.google.com"},
@@ -23,6 +25,9 @@ DEFAULT_SITES = [
     {"name": "Gmail", "url": "https://mail.google.com"},
     {"name": "Wikipedia", "url": "https://www.wikipedia.org"},
 ]
+
+SHORTCUT_KEYCODES = {86: "<<Paste>>", 67: "<<Copy>>", 88: "<<Cut>>"}
+SELECT_ALL_KEYCODE = 65
 
 
 def load_sites():
@@ -43,6 +48,22 @@ def save_sites(sites):
             json.dump(sites, f, indent=2, ensure_ascii=False)
     except OSError as e:
         messagebox.showerror("Error", f"Could not save sites:\n{e}")
+
+
+def load_notes():
+    try:
+        with open(NOTES_FILE, "r", encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def save_notes(text):
+    try:
+        with open(NOTES_FILE, "w", encoding="utf-8") as f:
+            f.write(text)
+    except OSError as e:
+        messagebox.showerror("Error", f"Could not save notes:\n{e}")
 
 
 def make_button(parent, text, command, fg=FG_TEXT):
@@ -66,12 +87,59 @@ def make_button(parent, text, command, fg=FG_TEXT):
     )
 
 
+def entry_shortcut(event):
+    if event.keysym.lower() in ("v", "c", "x", "a"):
+        return None
+    widget = event.widget
+    if event.keycode in SHORTCUT_KEYCODES:
+        widget.event_generate(SHORTCUT_KEYCODES[event.keycode])
+        return "break"
+    if event.keycode == SELECT_ALL_KEYCODE:
+        widget.select_range(0, "end")
+        widget.icursor("end")
+        return "break"
+    return None
+
+
+def select_all_entry(widget):
+    widget.focus_set()
+    widget.select_range(0, "end")
+    widget.icursor("end")
+
+
+def show_entry_menu(event):
+    widget = event.widget
+    widget.focus_set()
+    menu = tk.Menu(
+        widget,
+        tearoff=0,
+        bg=BG_BUTTON,
+        fg=FG_TEXT,
+        activebackground=BG_BAR,
+        activeforeground=ACCENT,
+        relief="flat",
+        bd=1,
+        font=FONT,
+    )
+    menu.add_command(label="Cut", command=lambda: widget.event_generate("<<Cut>>"))
+    menu.add_command(label="Copy", command=lambda: widget.event_generate("<<Copy>>"))
+    menu.add_command(label="Paste", command=lambda: widget.event_generate("<<Paste>>"))
+    menu.add_separator()
+    menu.add_command(label="Select All", command=lambda: select_all_entry(widget))
+    try:
+        menu.tk_popup(event.x_root, event.y_root)
+    finally:
+        menu.grab_release()
+
+
 def make_entry(parent):
-    return tk.Entry(
+    entry = tk.Entry(
         parent,
         bg=BG_BUTTON,
         fg=FG_TEXT,
         insertbackground=FG_TEXT,
+        selectbackground=ACCENT,
+        selectforeground=FG_TEXT,
         relief="flat",
         bd=0,
         highlightthickness=1,
@@ -79,17 +147,22 @@ def make_entry(parent):
         highlightcolor=ACCENT,
         font=FONT,
     )
+    entry.bind("<Control-KeyPress>", entry_shortcut)
+    entry.bind("<Button-3>", show_entry_menu)
+    return entry
 
 
 class SiteLauncher:
     def __init__(self, root):
         self.root = root
         self.sites = load_sites()
+        self.notes_save_job = None
 
         root.title("Site Launcher")
         root.configure(bg=BG_BAR)
-        root.geometry("420x520")
-        root.minsize(320, 360)
+        root.geometry("440x720")
+        root.minsize(340, 520)
+        root.protocol("WM_DELETE_WINDOW", self.quit)
 
         header = tk.Label(root, text="Site Launcher", bg=BG_BAR, fg=ACCENT, font=FONT_TITLE, anchor="w", padx=12, pady=8)
         header.pack(fill="x")
@@ -112,9 +185,56 @@ class SiteLauncher:
 
         make_button(add_frame, "Add", self.add_site).grid(row=2, column=1, sticky="e", padx=8, pady=(4, 8))
 
+        notes_frame = tk.Frame(root, bg=BG_PANEL, highlightthickness=1, highlightbackground=BG_BAR)
+        notes_frame.pack(fill="both", expand=True, padx=8, pady=(8, 0))
+
+        tk.Label(notes_frame, text="Notes", bg=BG_PANEL, fg=FG_MUTED, font=FONT, anchor="w").pack(fill="x", padx=8, pady=(8, 4))
+
+        text_holder = tk.Frame(notes_frame, bg=BG_PANEL)
+        text_holder.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+
+        scrollbar = tk.Scrollbar(
+            text_holder,
+            bg=BG_BUTTON,
+            troughcolor=BG_PANEL,
+            activebackground=BG_BUTTON,
+            relief="flat",
+            bd=0,
+            highlightthickness=0,
+        )
+        scrollbar.pack(side="right", fill="y")
+
+        self.notes_text = tk.Text(
+            text_holder,
+            height=8,
+            wrap="word",
+            undo=True,
+            bg=BG_BUTTON,
+            fg=FG_TEXT,
+            insertbackground=FG_TEXT,
+            selectbackground=ACCENT,
+            selectforeground=FG_TEXT,
+            relief="flat",
+            bd=0,
+            highlightthickness=1,
+            highlightbackground=BG_BAR,
+            highlightcolor=ACCENT,
+            font=FONT,
+            padx=6,
+            pady=6,
+            yscrollcommand=scrollbar.set,
+        )
+        self.notes_text.pack(side="left", fill="both", expand=True)
+        scrollbar.config(command=self.notes_text.yview)
+        self.notes_text.insert("1.0", load_notes())
+        self.notes_text.edit_reset()
+        self.notes_text.bind("<KeyRelease>", self.schedule_notes_save)
+        self.notes_text.bind("<<Paste>>", self.schedule_notes_save, add="+")
+        self.notes_text.bind("<<Cut>>", self.schedule_notes_save, add="+")
+
         bottom = tk.Frame(root, bg=BG_BAR)
         bottom.pack(fill="x", padx=8, pady=8)
-        make_button(bottom, "Quit", root.destroy, fg=DANGER).pack(side="right")
+        make_button(bottom, "Quit", self.quit, fg=DANGER).pack(side="right")
 
         self.render_list()
 
@@ -154,6 +274,21 @@ class SiteLauncher:
             del self.sites[index]
             save_sites(self.sites)
             self.render_list()
+
+    def schedule_notes_save(self, event=None):
+        if self.notes_save_job is not None:
+            self.root.after_cancel(self.notes_save_job)
+        self.notes_save_job = self.root.after(800, self.save_notes_now)
+
+    def save_notes_now(self):
+        self.notes_save_job = None
+        save_notes(self.notes_text.get("1.0", "end-1c"))
+
+    def quit(self):
+        if self.notes_save_job is not None:
+            self.root.after_cancel(self.notes_save_job)
+        self.save_notes_now()
+        self.root.destroy()
 
 
 def apply_dark_title_bar(root):

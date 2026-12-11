@@ -710,6 +710,7 @@ class Assets:
             empty = Clip("tv_empty.mp4")
             self.glass = {"tv_empty": empty}
             self._load_room()
+            self.room_scares = {}
             self.clips = [self.intro, self.scare, self.walker, self.turn, empty]
             return
         self.eye = css_filter(read_rgb("eye.jpg"), ("gray", 1), ("contrast", 1.2), ("bright", 0.9))
@@ -740,7 +741,9 @@ class Assets:
         if os.path.exists(os.path.join(IMG_DIR, "tv_wrong.mp4")):
             names.append("tv_wrong")
         self.glass = {k: Clip(f"{k}.mp4") for k in names}
-        self.clips = [self.intro, self.scare, self.walker, self.turn, self.hand] + ([self.eye_clip] if self.eye_clip else []) + list(self.glass.values())
+        rs_dir = os.path.join(IMG_DIR, "room_scare")
+        self.room_scares = {os.path.splitext(f)[0]: Clip(os.path.join("room_scare", f)) for f in sorted(os.listdir(rs_dir)) if f.endswith(".mp4")} if os.path.isdir(rs_dir) else {}
+        self.clips = [self.intro, self.scare, self.walker, self.turn, self.hand] + ([self.eye_clip] if self.eye_clip else []) + list(self.glass.values()) + list(self.room_scares.values())
 
     def _load_hear(self):
         self.hear_me = self.secret = None
@@ -1840,14 +1843,15 @@ class Renderer:
         w, h = self.win_w, self.win_h
         p = clamp((now_ms() - sc["start"]) / sc["dur"], 0, 1)
         g.fill((0, 0, 0))
-        calm = sc["player"] is not None and sc["player"].t < SCARE_HIT
+        clip = sc.get("clip", A.scare)
+        calm = sc["player"] is not None and sc["player"].t < SCARE_HIT and not sc.get("clean")
         if sc["player"]:
-            p = clamp((sc["player"].t - SCARE_HIT) / max(0.1, A.scare.duration - SCARE_HIT), 0, 1)
+            p = clamp((sc["player"].t - SCARE_HIT) / max(0.1, clip.duration - SCARE_HIT), 0, 1)
         zoom, ox, oy = 1.1 + p * 0.4, rand(-1, 1) * 30, rand(-1, 1) * 30
-        if calm:
+        if calm or sc.get("clean"):
             zoom, ox, oy = 1.0, 0, 0
         if sc["player"]:
-            rgb = A.scare.rgb(sc["player"].t)
+            rgb = clip.rgb(sc["player"].t)
             ih, iw = rgb.shape[:2]
             k = min(w / iw, h / ih) * zoom
             dw, dh = max(1, int(iw * k)), max(1, int(ih * k))
@@ -2008,12 +2012,24 @@ def type_text(el, text):
         yield 30 if ch == " " else 55
 
 
-def jumpscare():
+def jumpscare(room=None):
+    clip = A.room_scares.get(room) if room else None
+    if clip is not None and clip.ready:
+        pl = Player(clip)
+        pl.play()
+        S.scare = dict(start=now_ms(), dur=int(clip.duration * 1000), player=pl, face=None, clip=clip, clean=True)
+        play_scream()
+        yield S.scare["dur"]
+        pl.pause()
+        if pl in PLAYERS:
+            PLAYERS.remove(pl)
+        S.scare = None
+        return
     if A.scare.ready:
         pl = S.scare_player
         pl.seek(0)
         pl.play()
-        S.scare = dict(start=now_ms(), dur=int(A.scare.duration * 1000), player=pl, face=None)
+        S.scare = dict(start=now_ms(), dur=int(A.scare.duration * 1000), player=pl, face=None, clip=A.scare)
         yield int(SCARE_HIT * 1000)
         play_scream()
         yield S.scare["dur"] - int(SCARE_HIT * 1000)
@@ -2818,9 +2834,10 @@ def play_hour(h, show_help, save=True):
         ok = yield from glass_night(h)
         if ok:
             break
+        room = S.glass.get("change")
         AU.stop_drone()
         yield 250
-        yield from jumpscare()
+        yield from jumpscare(room)
         AU.start_drone()
     last = h >= NIGHT_HOURS - 1
     if save:

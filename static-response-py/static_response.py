@@ -1845,7 +1845,7 @@ class Renderer:
         g.fill((0, 0, 0))
         if sc.get("clean"):
             clip = sc["clip"]
-            t = min(clip.duration, (now_ms() - sc["start"]) / 1000)
+            t = min(clip.duration, (now_ms() - sc["start"]) / 1000 * ROOM_SCARE_SPEED)
             key = (id(clip), clip.index(t), w, h)
             if sc.get("key") != key:
                 fr = clip.frame(t)
@@ -2031,9 +2031,12 @@ def jumpscare(room=None):
     if clip is not None and clip.ready:
         pl = Player(clip)
         pl.play()
-        S.scare = dict(start=now_ms(), dur=int(clip.duration * 1000), player=pl, face=None, clip=clip, clean=True)
+        vid = int(clip.duration / ROOM_SCARE_SPEED * 1000)
+        hit = max(0, vid - ROOM_SCARE_LEAD)
+        S.scare = dict(start=now_ms(), dur=vid + ROOM_SCARE_HOLD, player=pl, face=None, clip=clip, clean=True)
+        yield hit
         play_scream()
-        yield S.scare["dur"]
+        yield S.scare["dur"] - hit
         pl.pause()
         if pl in PLAYERS:
             PLAYERS.remove(pl)
@@ -2627,6 +2630,9 @@ TURN_TIME = 800
 TV_SCREEN = (0.4135, 0.284, 0.5835, 0.514)
 HOUR_LEN = (300.0, 360.0)
 SCARE_HIT = 0.0
+ROOM_SCARE_SPEED = 1.3
+ROOM_SCARE_LEAD = 300
+ROOM_SCARE_HOLD = 1200
 NIGHT_HOURS = 7
 CHANGES = ["W1", "D1", "C1", "B1", "S1", "S6", "S2", "S3", "S4", "S5", "H1", "T1", "K1", "U1", "R1", "N1", "L1", "X1"]
 CHANGES_BOLD = ["W1", "D1", "C1", "B1", "S1", "S6"]

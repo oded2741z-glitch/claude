@@ -19,6 +19,17 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_FILE = os.path.join(BASE_DIR, "sites.json")
 NOTES_FILE = os.path.join(BASE_DIR, "notes.txt")
 SETTINGS_FILE = os.path.join(BASE_DIR, "settings.json")
+RULES_FILE = os.path.join(BASE_DIR, "rules.txt")
+
+LOSS_ROWS = [10, 25, 50, 60, 75]
+
+DEFAULT_RULES = """1. Set a stop loss before entering any trade.
+2. Risk no more than 1-2% of the account on a single trade.
+3. Move the stop to break-even once the trade is in solid profit.
+4. Use a trailing stop to lock in gains as the price rises.
+5. Never let a winning trade turn into a losing trade.
+6. Take partial profits at predefined targets.
+7. Never add to a losing position."""
 
 DEFAULT_SITES = [
     {"name": "Google", "url": "https://www.google.com"},
@@ -72,6 +83,73 @@ def save_notes(text):
             f.write(text)
     except OSError as e:
         messagebox.showerror("Error", f"Could not save notes:\n{e}")
+
+
+def load_rules():
+    try:
+        with open(RULES_FILE, "r", encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return DEFAULT_RULES
+
+
+def save_rules(text):
+    try:
+        with open(RULES_FILE, "w", encoding="utf-8") as f:
+            f.write(text)
+    except OSError as e:
+        messagebox.showerror("Error", f"Could not save rules:\n{e}")
+
+
+def parse_number(entry):
+    try:
+        return float(entry.get().replace(",", "").strip())
+    except ValueError:
+        return None
+
+
+def format_number(value):
+    return f"{value:,.2f}"
+
+
+def format_percent(value):
+    text = f"{value:.1f}".rstrip("0").rstrip(".")
+    return text
+
+
+def make_panel(parent, expand=False):
+    panel = tk.Frame(parent, bg=BG_PANEL, highlightthickness=1, highlightbackground=BG_BAR)
+    panel.pack(fill="both" if expand else "x", expand=expand, pady=(8, 0))
+    return panel
+
+
+def make_scrolled_text(parent, height):
+    holder = tk.Frame(parent, bg=BG_PANEL)
+    scrollbar = ttk.Scrollbar(holder, orient="vertical", style="Dark.Vertical.TScrollbar")
+    scrollbar.pack(side="right", fill="y")
+    text = tk.Text(
+        holder,
+        height=height,
+        wrap="word",
+        undo=True,
+        bg=BG_BUTTON,
+        fg=FG_TEXT,
+        insertbackground=FG_TEXT,
+        selectbackground=ACCENT,
+        selectforeground=FG_TEXT,
+        relief="flat",
+        bd=0,
+        highlightthickness=1,
+        highlightbackground=BG_BAR,
+        highlightcolor=ACCENT,
+        font=FONT,
+        padx=6,
+        pady=6,
+        yscrollcommand=scrollbar.set,
+    )
+    text.pack(side="left", fill="both", expand=True)
+    scrollbar.config(command=text.yview)
+    return holder, text
 
 
 def load_settings():
@@ -246,6 +324,10 @@ class SiteLauncher:
         milestones_tab = tk.Frame(notebook, bg=BG_BAR)
         notebook.add(sites_tab, text="Sites")
         notebook.add(milestones_tab, text="Milestones")
+        losses_tab = tk.Frame(notebook, bg=BG_BAR)
+        protect_tab = tk.Frame(notebook, bg=BG_BAR)
+        notebook.add(losses_tab, text="Losses")
+        notebook.add(protect_tab, text="Protect Profits")
 
         self.list_frame = tk.Frame(sites_tab, bg=BG_PANEL, highlightthickness=1, highlightbackground=BG_BAR)
         self.list_frame.pack(fill="both", expand=True, pady=(8, 0))
@@ -320,6 +402,9 @@ class SiteLauncher:
 
         self.progress_label = tk.Label(ladder_frame, bg=BG_PANEL, fg=FG_MUTED, font=FONT, anchor="w")
         self.progress_label.pack(fill="x", padx=12, pady=(0, 12))
+
+        self.build_losses_tab(losses_tab)
+        self.build_protect_tab(protect_tab)
 
         bottom = tk.Frame(root, bg=BG_BAR)
         bottom.pack(fill="x", padx=8, pady=8)
@@ -426,10 +511,142 @@ class SiteLauncher:
         self.notes_save_job = None
         save_notes(self.notes_text.get("1.0", "end-1c"))
 
+    def build_losses_tab(self, tab):
+        panel = make_panel(tab)
+        tk.Label(panel, text="The Math of Losing", bg=BG_PANEL, fg=ACCENT, font=FONT_TITLE, anchor="w").pack(fill="x", padx=12, pady=(12, 0))
+        tk.Label(panel, text="The deeper the hole, the harder the climb.", bg=BG_PANEL, fg=FG_MUTED, font=FONT, anchor="w").pack(fill="x", padx=12, pady=(2, 0))
+        self.losses_canvas = tk.Canvas(panel, bg=BG_PANEL, height=28 + len(LOSS_ROWS) * 36 + 4, highlightthickness=0, bd=0)
+        self.losses_canvas.pack(fill="x", padx=12, pady=12)
+        self.losses_canvas.bind("<Configure>", self.draw_losses)
+        tk.Label(panel, text="Gain needed = loss \u00f7 (1 \u2212 loss)", bg=BG_PANEL, fg=FG_MUTED, font=FONT, anchor="w").pack(fill="x", padx=12, pady=(0, 12))
+
+        calc = make_panel(tab)
+        calc.columnconfigure(1, weight=1)
+        tk.Label(calc, text="Loss Calculator", bg=BG_PANEL, fg=ACCENT, font=FONT_TITLE, anchor="w").grid(row=0, column=0, columnspan=2, sticky="w", padx=12, pady=(12, 8))
+        tk.Label(calc, text="Loss %", bg=BG_PANEL, fg=FG_MUTED, font=FONT).grid(row=1, column=0, sticky="w", padx=12, pady=4)
+        self.loss_entry = make_entry(calc)
+        self.loss_entry.grid(row=1, column=1, sticky="ew", padx=(0, 12), pady=4, ipady=4)
+        self.loss_entry.bind("<KeyRelease>", self.calculate_loss)
+        self.loss_result = tk.Label(calc, bg=BG_PANEL, fg=FG_MUTED, font=FONT, anchor="w")
+        self.loss_result.grid(row=2, column=0, columnspan=2, sticky="w", padx=12, pady=(4, 12))
+        self.calculate_loss()
+
+    def draw_losses(self, event=None):
+        canvas = self.losses_canvas
+        canvas.delete("all")
+        width = canvas.winfo_width()
+        if width < 220:
+            return
+        top = 28
+        row_height = 36
+        left_column = 72
+        label_space = 76
+        max_loss = max(LOSS_ROWS)
+        max_gain = max_loss / (100 - max_loss) * 100
+        scale = (width - left_column - label_space - 8) / (max_loss + max_gain)
+        axis = left_column + max_loss * scale + 4
+        canvas.create_text(0, 10, text="LOSS", anchor="w", fill=FG_MUTED, font=("Segoe UI", 9, "bold"))
+        canvas.create_text(axis + 2, 10, text="GAIN TO BREAK EVEN", anchor="w", fill=FG_MUTED, font=("Segoe UI", 9, "bold"))
+        for index, loss in enumerate(LOSS_ROWS):
+            gain = loss / (100 - loss) * 100
+            y = top + index * row_height + row_height / 2
+            canvas.create_text(0, y, text=f"\u2212{loss}%", anchor="w", fill=FG_TEXT, font=("Segoe UI", 15, "bold"))
+            canvas.create_rectangle(axis - 2 - loss * scale, y - 9, axis - 2, y + 9, fill=FG_MUTED, outline="")
+            canvas.create_rectangle(axis + 2, y - 9, axis + 2 + gain * scale, y + 9, fill=ACCENT, outline="")
+            canvas.create_text(axis + gain * scale + 10, y, text=f"+{format_percent(gain)}%", anchor="w", fill=ACCENT, font=("Segoe UI", 13, "bold"))
+
+    def calculate_loss(self, event=None):
+        loss = parse_number(self.loss_entry)
+        if loss is None or loss <= 0 or loss >= 100:
+            self.loss_result.config(text="Enter a loss between 0 and 100.", fg=FG_MUTED)
+            return
+        gain = loss / (100 - loss) * 100
+        self.loss_result.config(text=f"Gain needed to break even: +{format_percent(gain)}%", fg=ACCENT)
+
+    def build_protect_tab(self, tab):
+        self.rules_save_job = None
+        rules_panel = make_panel(tab, expand=True)
+        tk.Label(rules_panel, text="Rules", bg=BG_PANEL, fg=ACCENT, font=FONT_TITLE, anchor="w").pack(fill="x", padx=12, pady=(12, 8))
+        holder, self.rules_text = make_scrolled_text(rules_panel, 8)
+        holder.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        self.rules_text.insert("1.0", load_rules())
+        self.rules_text.edit_reset()
+        self.rules_text.bind("<KeyRelease>", self.schedule_rules_save)
+        self.rules_text.bind("<<Paste>>", self.schedule_rules_save, add="+")
+        self.rules_text.bind("<<Cut>>", self.schedule_rules_save, add="+")
+
+        calc = make_panel(tab)
+        calc.columnconfigure(1, weight=1)
+        tk.Label(calc, text="Stop / Trailing Stop Calculator", bg=BG_PANEL, fg=ACCENT, font=FONT_TITLE, anchor="w").grid(row=0, column=0, columnspan=2, sticky="w", padx=12, pady=(12, 8))
+        self.stop_inputs = {}
+        fields = [
+            ("entry", "Entry price"),
+            ("shares", "Shares"),
+            ("stop", "Stop loss %"),
+            ("high", "Highest price"),
+            ("trail", "Trailing stop %"),
+        ]
+        for row, (key, label) in enumerate(fields, start=1):
+            tk.Label(calc, text=label, bg=BG_PANEL, fg=FG_MUTED, font=FONT).grid(row=row, column=0, sticky="w", padx=12, pady=3)
+            entry = make_entry(calc)
+            entry.grid(row=row, column=1, sticky="ew", padx=(0, 12), pady=3, ipady=3)
+            entry.bind("<KeyRelease>", self.calculate_stops)
+            self.stop_inputs[key] = entry
+        self.stop_results = {}
+        results = [
+            ("stop_price", "Stop price"),
+            ("risk", "Risk"),
+            ("trail_price", "Trailing stop price"),
+            ("locked", "Locked-in P/L"),
+        ]
+        start = len(fields) + 1
+        for offset, (key, label) in enumerate(results):
+            row = start + offset
+            pady = (8 if offset == 0 else 2, 12 if offset == len(results) - 1 else 2)
+            tk.Label(calc, text=label, bg=BG_PANEL, fg=FG_MUTED, font=FONT).grid(row=row, column=0, sticky="w", padx=12, pady=pady)
+            value = tk.Label(calc, text="-", bg=BG_PANEL, fg=FG_TEXT, font=("Segoe UI", 10, "bold"), anchor="w")
+            value.grid(row=row, column=1, sticky="w", padx=(0, 12), pady=pady)
+            self.stop_results[key] = value
+
+    def calculate_stops(self, event=None):
+        entry = parse_number(self.stop_inputs["entry"])
+        shares = parse_number(self.stop_inputs["shares"])
+        stop = parse_number(self.stop_inputs["stop"])
+        high = parse_number(self.stop_inputs["high"])
+        trail = parse_number(self.stop_inputs["trail"])
+        for label in self.stop_results.values():
+            label.config(text="-", fg=FG_TEXT)
+        if entry is not None and entry > 0 and stop is not None and 0 <= stop < 100:
+            stop_price = entry * (1 - stop / 100)
+            self.stop_results["stop_price"].config(text=format_number(stop_price))
+            if shares is not None and shares > 0:
+                self.stop_results["risk"].config(text=format_number((entry - stop_price) * shares))
+        if high is not None and high > 0 and trail is not None and 0 <= trail < 100:
+            trail_price = high * (1 - trail / 100)
+            self.stop_results["trail_price"].config(text=format_number(trail_price), fg=ACCENT)
+            if entry is not None and entry > 0:
+                percent = (trail_price - entry) / entry * 100
+                text = f"{percent:+.2f}%"
+                if shares is not None and shares > 0:
+                    text += f"  ({(trail_price - entry) * shares:+,.2f})"
+                self.stop_results["locked"].config(text=text, fg=ACCENT if percent >= 0 else FG_MUTED)
+
+    def schedule_rules_save(self, event=None):
+        if self.rules_save_job is not None:
+            self.root.after_cancel(self.rules_save_job)
+        self.rules_save_job = self.root.after(800, self.save_rules_now)
+
+    def save_rules_now(self):
+        self.rules_save_job = None
+        save_rules(self.rules_text.get("1.0", "end-1c"))
+
     def quit(self):
         if self.notes_save_job is not None:
             self.root.after_cancel(self.notes_save_job)
         self.save_notes_now()
+        if self.rules_save_job is not None:
+            self.root.after_cancel(self.rules_save_job)
+        self.save_rules_now()
         self.root.destroy()
 
 

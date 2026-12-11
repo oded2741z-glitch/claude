@@ -3,7 +3,7 @@ import os
 import sys
 import webbrowser
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import messagebox, ttk
 
 BG_BAR = "#121212"
 BG_PANEL = "#1e1e1e"
@@ -18,6 +18,7 @@ FONT_TITLE = ("Segoe UI", 12, "bold")
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_FILE = os.path.join(BASE_DIR, "sites.json")
 NOTES_FILE = os.path.join(BASE_DIR, "notes.txt")
+SETTINGS_FILE = os.path.join(BASE_DIR, "settings.json")
 
 DEFAULT_SITES = [
     {"name": "Google", "url": "https://www.google.com"},
@@ -64,6 +65,45 @@ def save_notes(text):
             f.write(text)
     except OSError as e:
         messagebox.showerror("Error", f"Could not save notes:\n{e}")
+
+
+def load_settings():
+    try:
+        with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return data
+    except (OSError, json.JSONDecodeError):
+        pass
+    return {}
+
+
+def save_settings(settings):
+    try:
+        with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+            json.dump(settings, f, indent=2)
+    except OSError:
+        pass
+
+
+def setup_scrollbar_style():
+    style = ttk.Style()
+    style.theme_use("clam")
+    style.configure(
+        "Dark.Vertical.TScrollbar",
+        background=BG_BUTTON,
+        troughcolor=BG_PANEL,
+        bordercolor=BG_PANEL,
+        lightcolor=BG_BUTTON,
+        darkcolor=BG_BUTTON,
+        arrowcolor=FG_MUTED,
+        relief="flat",
+    )
+    style.map(
+        "Dark.Vertical.TScrollbar",
+        background=[("active", ACCENT), ("pressed", ACCENT)],
+        arrowcolor=[("active", FG_TEXT)],
+    )
 
 
 def make_button(parent, text, command, fg=FG_TEXT):
@@ -157,6 +197,8 @@ class SiteLauncher:
         self.root = root
         self.sites = load_sites()
         self.notes_save_job = None
+        self.settings = load_settings()
+        self.notes_collapsed = bool(self.settings.get("notes_collapsed", False))
 
         root.title("Site Launcher")
         root.configure(bg=BG_BAR)
@@ -185,23 +227,20 @@ class SiteLauncher:
 
         make_button(add_frame, "Add", self.add_site).grid(row=2, column=1, sticky="e", padx=8, pady=(4, 8))
 
-        notes_frame = tk.Frame(root, bg=BG_PANEL, highlightthickness=1, highlightbackground=BG_BAR)
-        notes_frame.pack(fill="both", expand=True, padx=8, pady=(8, 0))
+        self.notes_frame = tk.Frame(root, bg=BG_PANEL, highlightthickness=1, highlightbackground=BG_BAR)
+        self.notes_frame.pack(fill="both", expand=True, padx=8, pady=(8, 0))
 
-        tk.Label(notes_frame, text="Notes", bg=BG_PANEL, fg=FG_MUTED, font=FONT, anchor="w").pack(fill="x", padx=8, pady=(8, 4))
+        self.notes_header = tk.Label(self.notes_frame, bg=BG_PANEL, fg=FG_MUTED, font=FONT, anchor="w", cursor="hand2")
+        self.notes_header.pack(fill="x", padx=8, pady=8)
+        self.notes_header.bind("<Button-1>", self.toggle_notes)
+        self.notes_header.bind("<Enter>", lambda e: self.notes_header.config(fg=ACCENT))
+        self.notes_header.bind("<Leave>", lambda e: self.notes_header.config(fg=FG_MUTED))
 
-        text_holder = tk.Frame(notes_frame, bg=BG_PANEL)
-        text_holder.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        self.text_holder = tk.Frame(self.notes_frame, bg=BG_PANEL)
+        text_holder = self.text_holder
 
-        scrollbar = tk.Scrollbar(
-            text_holder,
-            bg=BG_BUTTON,
-            troughcolor=BG_PANEL,
-            activebackground=BG_BUTTON,
-            relief="flat",
-            bd=0,
-            highlightthickness=0,
-        )
+        setup_scrollbar_style()
+        scrollbar = ttk.Scrollbar(text_holder, orient="vertical", style="Dark.Vertical.TScrollbar")
         scrollbar.pack(side="right", fill="y")
 
         self.notes_text = tk.Text(
@@ -236,7 +275,26 @@ class SiteLauncher:
         bottom.pack(fill="x", padx=8, pady=8)
         make_button(bottom, "Quit", self.quit, fg=DANGER).pack(side="right")
 
+        self.apply_notes_state()
         self.render_list()
+
+    def apply_notes_state(self):
+        if self.notes_collapsed:
+            self.text_holder.pack_forget()
+            self.notes_header.config(text="Notes \u25b8")
+            self.notes_header.pack_configure(pady=8)
+            self.notes_frame.pack_configure(fill="x", expand=False)
+        else:
+            self.notes_header.config(text="Notes \u25be")
+            self.notes_header.pack_configure(pady=(8, 4))
+            self.text_holder.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+            self.notes_frame.pack_configure(fill="both", expand=True)
+
+    def toggle_notes(self, event=None):
+        self.notes_collapsed = not self.notes_collapsed
+        self.apply_notes_state()
+        self.settings["notes_collapsed"] = self.notes_collapsed
+        save_settings(self.settings)
 
     def render_list(self):
         for child in self.list_frame.winfo_children():

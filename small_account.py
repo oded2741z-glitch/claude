@@ -127,6 +127,11 @@ def format_amount(value):
     return f"{value:,.2f}".rstrip("0").rstrip(".")
 
 
+def set_entry(entry, text):
+    entry.delete(0, "end")
+    entry.insert(0, text)
+
+
 def make_panel(parent, expand=False):
     panel = tk.Frame(parent, bg=BG_PANEL, highlightthickness=1, highlightbackground=BG_BAR)
     panel.pack(fill="both" if expand else "x", expand=expand, pady=(8, 0))
@@ -356,17 +361,18 @@ class SiteLauncher:
         saved = self.settings.get("milestones", [])
         self.milestones = [bool(saved[i]) if i < len(saved) else False for i in range(len(MILESTONES))]
 
-        root.title("Site Launcher")
+        root.title("How to Grow a Small Account")
         root.configure(bg=BG_BAR)
         root.geometry("440x760")
         root.minsize(340, 520)
         root.protocol("WM_DELETE_WINDOW", self.quit)
 
-        header = tk.Label(root, text="Site Launcher", bg=BG_BAR, fg=ACCENT, font=FONT_TITLE, anchor="w", padx=12, pady=8)
+        header = tk.Label(root, text="How to Grow a Small Account", bg=BG_BAR, fg=ACCENT, font=FONT_TITLE, anchor="w", padx=12, pady=8)
         header.pack(fill="x")
 
         setup_styles()
         notebook = ttk.Notebook(root, style="Dark.TNotebook")
+        self.notebook = notebook
         notebook.pack(fill="both", expand=True, padx=8)
 
         sites_tab = tk.Frame(notebook, bg=BG_BAR)
@@ -378,6 +384,7 @@ class SiteLauncher:
         notebook.add(losses_tab, text="Losses")
         notebook.add(protect_tab, text="Protect Profits")
         position_tab = tk.Frame(notebook, bg=BG_BAR)
+        self.position_tab = position_tab
         notebook.add(position_tab, text="Position Size")
         watchlist_tab = tk.Frame(notebook, bg=BG_BAR)
         notebook.add(watchlist_tab, text="Watchlist")
@@ -687,6 +694,8 @@ class SiteLauncher:
                 self.stop_results["locked"].config(text=text, fg=ACCENT if percent >= 0 else FG_MUTED)
 
     def build_position_tab(self, tab):
+        self.position_symbol = None
+        self.position_price = None
         inputs_panel = make_panel(tab)
         inputs_panel.columnconfigure(1, weight=1)
         tk.Label(inputs_panel, text="Risk Small. Trade Real Size.", bg=BG_PANEL, fg=ACCENT, font=FONT_TITLE, anchor="w").grid(row=0, column=0, columnspan=2, sticky="w", padx=12, pady=(12, 0))
@@ -717,6 +726,8 @@ class SiteLauncher:
             ("stop", "STOP BELOW ENTRY", ACCENT),
             ("position", "POSITION", FG_TEXT),
             ("share", "OF THE ACCOUNT", FG_TEXT),
+            ("stock", "STOCK", FG_TEXT),
+            ("shares", "SHARES", ACCENT),
         ]
         self.position_tiles = {}
         for index, (key, caption, color) in enumerate(tiles):
@@ -735,6 +746,8 @@ class SiteLauncher:
         stop = parse_number(self.position_inputs["stop"])
         for label in self.position_tiles.values():
             label.config(text="-")
+        if self.position_symbol and self.position_price:
+            self.position_tiles["stock"].config(text=f"{self.position_symbol} {format_number(self.position_price)}")
         if account is not None and account > 0:
             self.position_tiles["account"].config(text=format_amount(account))
         if risk is not None and 0 < risk <= 100:
@@ -750,6 +763,8 @@ class SiteLauncher:
         position = max_loss / (stop / 100)
         self.position_tiles["position"].config(text=format_amount(position))
         self.position_tiles["share"].config(text=f"{format_percent(position / account * 100)}%")
+        if self.position_price:
+            self.position_tiles["shares"].config(text=f"{int(position // self.position_price):,}")
 
     def build_watchlist_tab(self, tab):
         self.watchlist = load_watchlist()
@@ -813,6 +828,7 @@ class SiteLauncher:
         top.pack(fill="x", padx=10, pady=(8, 2))
         tk.Label(top, text=item["symbol"], bg=BG_PANEL, fg=FG_TEXT, font=FONT_TITLE).pack(side="left")
         make_button(top, "Delete", lambda i=index: self.delete_stock(i), fg=DANGER).pack(side="right")
+        make_button(top, "Use", lambda i=index: self.use_stock(i)).pack(side="right", padx=(0, 6))
         price_text = format_number(price) if price is not None else "-"
         price_color = status_color if status_text else FG_TEXT
         tk.Label(top, text=price_text, bg=BG_PANEL, fg=price_color, font=("Segoe UI", 15, "bold")).pack(side="right", padx=(0, 10))
@@ -856,6 +872,29 @@ class SiteLauncher:
             del self.watchlist[index]
             save_watchlist(self.watchlist)
             self.render_watchlist()
+
+    def use_stock(self, index):
+        item = self.watchlist[index]
+        symbol = item["symbol"]
+        price = self.prices.get(symbol)
+        if price is None or price <= 0:
+            messagebox.showwarning("No price", f"No live price for {symbol} yet. Press Refresh and try again.")
+            return
+        if item["exit"] >= price:
+            messagebox.showwarning("Exit price", f"The exit price of {symbol} must be below the current price.")
+            return
+        stop_percent = (price - item["exit"]) / price * 100
+        self.position_symbol = symbol
+        self.position_price = price
+        set_entry(self.position_inputs["stop"], f"{stop_percent:.2f}")
+        self.calculate_position()
+        set_entry(self.stop_inputs["entry"], f"{price:.2f}")
+        set_entry(self.stop_inputs["high"], f"{price:.2f}")
+        shares_text = self.position_tiles["shares"].cget("text").replace(",", "")
+        if shares_text.isdigit():
+            set_entry(self.stop_inputs["shares"], shares_text)
+        self.calculate_stops()
+        self.notebook.select(self.position_tab)
 
     def refresh_prices(self):
         if self.fetching or not self.watchlist:

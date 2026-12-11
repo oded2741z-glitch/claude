@@ -27,6 +27,13 @@ DEFAULT_SITES = [
     {"name": "Wikipedia", "url": "https://www.wikipedia.org"},
 ]
 
+MILESTONES = [
+    ("\u20aa10K", "STEP 1"),
+    ("$10K", "STEP 2"),
+    ("\u20aa50K", "STEP 3"),
+    ("$20K", "STEP 4"),
+]
+
 SHORTCUT_KEYCODES = {86: "<<Paste>>", 67: "<<Copy>>", 88: "<<Cut>>"}
 SELECT_ALL_KEYCODE = 65
 
@@ -86,9 +93,29 @@ def save_settings(settings):
         pass
 
 
-def setup_scrollbar_style():
+def setup_styles():
     style = ttk.Style()
     style.theme_use("clam")
+    style.configure("Dark.TNotebook", background=BG_BAR, borderwidth=0, tabmargins=(0, 0, 0, 0))
+    style.configure(
+        "Dark.TNotebook.Tab",
+        background=BG_BUTTON,
+        foreground=FG_MUTED,
+        bordercolor=BG_BAR,
+        lightcolor=BG_BUTTON,
+        darkcolor=BG_BUTTON,
+        focuscolor=BG_PANEL,
+        padding=(14, 6),
+        font=FONT,
+    )
+    style.map(
+        "Dark.TNotebook.Tab",
+        background=[("selected", BG_PANEL), ("active", BG_BUTTON)],
+        foreground=[("selected", ACCENT), ("active", FG_TEXT)],
+        lightcolor=[("selected", BG_PANEL)],
+        darkcolor=[("selected", BG_PANEL)],
+        focuscolor=[("selected", BG_PANEL)],
+    )
     style.configure(
         "Dark.Vertical.TScrollbar",
         background=BG_BUTTON,
@@ -199,21 +226,32 @@ class SiteLauncher:
         self.notes_save_job = None
         self.settings = load_settings()
         self.notes_collapsed = bool(self.settings.get("notes_collapsed", False))
+        saved = self.settings.get("milestones", [])
+        self.milestones = [bool(saved[i]) if i < len(saved) else False for i in range(len(MILESTONES))]
 
         root.title("Site Launcher")
         root.configure(bg=BG_BAR)
-        root.geometry("440x720")
+        root.geometry("440x760")
         root.minsize(340, 520)
         root.protocol("WM_DELETE_WINDOW", self.quit)
 
         header = tk.Label(root, text="Site Launcher", bg=BG_BAR, fg=ACCENT, font=FONT_TITLE, anchor="w", padx=12, pady=8)
         header.pack(fill="x")
 
-        self.list_frame = tk.Frame(root, bg=BG_PANEL, highlightthickness=1, highlightbackground=BG_BAR)
-        self.list_frame.pack(fill="both", expand=True, padx=8)
+        setup_styles()
+        notebook = ttk.Notebook(root, style="Dark.TNotebook")
+        notebook.pack(fill="both", expand=True, padx=8)
 
-        add_frame = tk.Frame(root, bg=BG_PANEL, highlightthickness=1, highlightbackground=BG_BAR)
-        add_frame.pack(fill="x", padx=8, pady=(8, 0))
+        sites_tab = tk.Frame(notebook, bg=BG_BAR)
+        milestones_tab = tk.Frame(notebook, bg=BG_BAR)
+        notebook.add(sites_tab, text="Sites")
+        notebook.add(milestones_tab, text="Milestones")
+
+        self.list_frame = tk.Frame(sites_tab, bg=BG_PANEL, highlightthickness=1, highlightbackground=BG_BAR)
+        self.list_frame.pack(fill="both", expand=True, pady=(8, 0))
+
+        add_frame = tk.Frame(sites_tab, bg=BG_PANEL, highlightthickness=1, highlightbackground=BG_BAR)
+        add_frame.pack(fill="x", pady=(8, 0))
         add_frame.columnconfigure(1, weight=1)
 
         tk.Label(add_frame, text="Name", bg=BG_PANEL, fg=FG_MUTED, font=FONT).grid(row=0, column=0, sticky="w", padx=8, pady=(8, 4))
@@ -227,8 +265,8 @@ class SiteLauncher:
 
         make_button(add_frame, "Add", self.add_site).grid(row=2, column=1, sticky="e", padx=8, pady=(4, 8))
 
-        self.notes_frame = tk.Frame(root, bg=BG_PANEL, highlightthickness=1, highlightbackground=BG_BAR)
-        self.notes_frame.pack(fill="both", expand=True, padx=8, pady=(8, 0))
+        self.notes_frame = tk.Frame(sites_tab, bg=BG_PANEL, highlightthickness=1, highlightbackground=BG_BAR)
+        self.notes_frame.pack(fill="both", expand=True, pady=(8, 0))
 
         self.notes_header = tk.Label(self.notes_frame, bg=BG_PANEL, fg=FG_MUTED, font=FONT, anchor="w", cursor="hand2")
         self.notes_header.pack(fill="x", padx=8, pady=8)
@@ -239,7 +277,6 @@ class SiteLauncher:
         self.text_holder = tk.Frame(self.notes_frame, bg=BG_PANEL)
         text_holder = self.text_holder
 
-        setup_scrollbar_style()
         scrollbar = ttk.Scrollbar(text_holder, orient="vertical", style="Dark.Vertical.TScrollbar")
         scrollbar.pack(side="right", fill="y")
 
@@ -271,6 +308,19 @@ class SiteLauncher:
         self.notes_text.bind("<<Paste>>", self.schedule_notes_save, add="+")
         self.notes_text.bind("<<Cut>>", self.schedule_notes_save, add="+")
 
+        ladder_frame = tk.Frame(milestones_tab, bg=BG_PANEL, highlightthickness=1, highlightbackground=BG_BAR)
+        ladder_frame.pack(fill="both", expand=True, pady=(8, 0))
+
+        tk.Label(ladder_frame, text="Account Milestones", bg=BG_PANEL, fg=ACCENT, font=FONT_TITLE, anchor="w").pack(fill="x", padx=12, pady=(12, 0))
+        tk.Label(ladder_frame, text="Click a step to mark it as reached.", bg=BG_PANEL, fg=FG_MUTED, font=FONT, anchor="w").pack(fill="x", padx=12, pady=(2, 0))
+
+        self.ladder = tk.Canvas(ladder_frame, bg=BG_PANEL, highlightthickness=0, bd=0)
+        self.ladder.pack(fill="both", expand=True, padx=12, pady=12)
+        self.ladder.bind("<Configure>", self.draw_ladder)
+
+        self.progress_label = tk.Label(ladder_frame, bg=BG_PANEL, fg=FG_MUTED, font=FONT, anchor="w")
+        self.progress_label.pack(fill="x", padx=12, pady=(0, 12))
+
         bottom = tk.Frame(root, bg=BG_BAR)
         bottom.pack(fill="x", padx=8, pady=8)
         make_button(bottom, "Quit", self.quit, fg=DANGER).pack(side="right")
@@ -295,6 +345,40 @@ class SiteLauncher:
         self.apply_notes_state()
         self.settings["notes_collapsed"] = self.notes_collapsed
         save_settings(self.settings)
+
+    def draw_ladder(self, event=None):
+        canvas = self.ladder
+        canvas.delete("all")
+        width = canvas.winfo_width()
+        height = canvas.winfo_height()
+        count = len(MILESTONES)
+        gap = 8
+        label_space = 36
+        if width < 80 or height < label_space + 60:
+            return
+        bar_width = (width - gap * (count - 1)) / count
+        step_height = (height - label_space) / count
+        amount_size = max(10, min(18, int(bar_width / 5)))
+        for index, (amount, step) in enumerate(MILESTONES):
+            reached = self.milestones[index]
+            tag = f"step{index}"
+            x0 = index * (bar_width + gap)
+            x1 = x0 + bar_width
+            y0 = height - step_height * (index + 1)
+            canvas.create_rectangle(x0, y0, x1, height, fill=ACCENT if reached else BG_BUTTON, outline=BG_BAR, tags=tag)
+            canvas.create_line(x0, y0, x1, y0, fill=ACCENT if reached else FG_TEXT, width=2, tags=tag)
+            canvas.create_text(x0 + 6, y0 - 6, text=amount, anchor="sw", fill=ACCENT if reached else FG_TEXT, font=("Segoe UI", amount_size, "bold"), tags=tag)
+            canvas.create_text(x0 + 8, y0 + 10, text=step, anchor="nw", fill=FG_TEXT if reached else FG_MUTED, font=("Segoe UI", 9, "bold"), tags=tag)
+            canvas.tag_bind(tag, "<Button-1>", lambda e, i=index: self.toggle_milestone(i))
+            canvas.tag_bind(tag, "<Enter>", lambda e: canvas.config(cursor="hand2"))
+            canvas.tag_bind(tag, "<Leave>", lambda e: canvas.config(cursor=""))
+        self.progress_label.config(text=f"{sum(self.milestones)} / {count} reached")
+
+    def toggle_milestone(self, index):
+        self.milestones[index] = not self.milestones[index]
+        self.settings["milestones"] = self.milestones
+        save_settings(self.settings)
+        self.draw_ladder()
 
     def render_list(self):
         for child in self.list_frame.winfo_children():

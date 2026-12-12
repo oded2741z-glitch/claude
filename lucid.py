@@ -561,10 +561,9 @@ class Game:
         for k in self.away:
             self.away[k] = True
         n = 6 if self.six else 5
-        self.notes["Fingers"] = str(n)
+        self.notes["Fingers"] = "seen"
         self.view = ("hands", n)
-        counting = ", ".join(str(i) for i in range(1, n + 1))
-        self.msg(f"You count your fingers: {counting}." + (" Six?!" if n == 6 else ""))
+        self.msg("You hold your hand up and count your fingers.")
 
     def declare_dream(self):
         if self.decl_cd > 0:
@@ -1194,8 +1193,6 @@ class Game:
                     fx = cx + math.sin(ang) * d
                     fy = cy + 25 - math.cos(ang) * d
                     sc.blit(f, f.get_rect(center=(fx, fy)))
-            counting = "  ".join(str(i) for i in range(1, data + 1))
-            self.center_text(counting, self.f_big, PHOSPHOR, 40)
         elif kind == "notebook":
             img = self.close["notebook_close"]
             page = pygame.Rect(0, 0, 640, 440)

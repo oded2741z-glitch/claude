@@ -92,10 +92,11 @@ MOVED_SPOTS = {
 }
 
 BUTTONS = [
-    ("hands", "LOOK AT HANDS"),
-    ("dream", "I'M DREAMING"),
-    ("awake", "I'M AWAKE"),
+    ("check", "AM I DREAMING? [SPACE]"),
+    ("hands", "LOOK AT HANDS [H]"),
+    ("dream", "I'M DREAMING [ALT]"),
 ]
+CEILING_TIME = 1.4
 
 
 def blur(m, k):
@@ -158,7 +159,7 @@ class Game:
         self.snd = {}
         try:
             pygame.mixer.init()
-            for name in ("ambient.wav", "scream.mp3"):
+            for name in ("ambient.wav", "scream.mp3", "am_i_dreaming.wav", "im_dreaming.wav"):
                 path = self.asset(os.path.join("audio", name))
                 if path:
                     self.snd[name.split(".")[0]] = pygame.mixer.Sound(path)
@@ -303,7 +304,9 @@ class Game:
                 count = random.choice([1, 2])
             else:
                 count = 1
-            kinds = ["hand", "switch"] + (["object"] if self.dream_imgs else [])
+            kinds = ["clock", "hand", "switch"] + (["object"] if self.dream_imgs else [])
+            if n == 1:
+                count = len(kinds)
             tells = set(random.sample(kinds, min(count, len(kinds))))
             if "object" in tells:
                 self.anom.add(random.choice(self.dream_imgs))
@@ -315,6 +318,7 @@ class Game:
             self.anom.add(random.choice(self.cosmetic))
         self.six = "hand" in tells
         self.switch_broken = "switch" in tells
+        self.clock_jumps = "clock" in tells
         self.light_on = False
         self.closet_open = False
         self.lucid = False
@@ -333,12 +337,13 @@ class Game:
             self.clown_timer = 20.0
         else:
             self.clown_timer = max(8.0, 17 - 2 * n) + random.uniform(-2, 2)
-        self.dream_time = f"{random.randint(1, 4):02d}:{random.randint(0, 59):02d}"
-        self.checked_hand = False
-        self.checked_switch = False
+        self.dream_minutes = random.randint(60, 299)
+        self.calm_t = 40.0 if n == 1 else 25.0
+        self.check = None
+        self.looks = {"clock": 0, "hand": 0, "switch": 0}
         self.msgs = []
         self.msg_t = 0.0
-        self.view = None
+        self.check = None
         self.state = "play"
 
     def conflicts(self, a):
@@ -364,10 +369,11 @@ class Game:
                 return r
         return None
 
+    def minutes_now(self):
+        return self.dream_minutes if self.is_dream else int(self.real_minutes)
+
     def clock_now(self):
-        if self.is_dream:
-            return self.dream_time
-        m = int(self.real_minutes)
+        m = self.minutes_now()
         return f"{(m // 60) % 12 or 12:02d}:{m % 60:02d}"
 
     def msg(self, text):
@@ -406,18 +412,13 @@ class Game:
             self.msg("You can't look away from the painted smile.")
 
     def use_clock(self):
-        self.msg(f"The clock reads {self.clock_now()}.")
+        self.start_check("clock")
 
     def use_desk(self):
         self.msg("Your notebook. Homework for tomorrow.")
 
     def use_switch(self):
-        self.checked_switch = True
-        if self.switch_broken:
-            self.msg("Click. Click-click. The light doesn't come on.")
-        else:
-            self.light_on = not self.light_on
-            self.msg("Click. The light turns on." if self.light_on else "Click. The light turns off.")
+        self.start_check("switch")
 
     def use_clock2(self):
         self.msg("A second clock? You only own one.")
@@ -435,7 +436,7 @@ class Game:
         if self.lucid:
             if not self.flying:
                 self.flying = True
-                self.view = None
+                self.check = None
                 self.msg("You push off the floor and float up, toward the light...")
             return
         if "D07_window_wall" in self.anom:
@@ -497,15 +498,58 @@ class Game:
         else:
             self.msg("You close the wardrobe.")
 
+    def start_check(self, kind):
+        if self.lucid or self.flying:
+            return
+        self.play("am_i_dreaming", 1.0)
+        self.check = {"kind": kind, "phase": "look", "t": 0.0, "value": None}
+        self.looks[kind] = 0
+        self.look()
+
+    def look(self):
+        c = self.check
+        kind = c["kind"]
+        i = self.looks[kind]
+        self.looks[kind] += 1
+        if kind == "clock":
+            if i > 0 and self.clock_jumps:
+                old = self.dream_minutes
+                while abs(self.dream_minutes - old) < 90:
+                    self.dream_minutes = random.randint(0, 719)
+            c["value"] = self.minutes_now()
+            self.msg("You look at the clock." if i == 0 else "You look at the clock again.")
+        elif kind == "hand":
+            c["value"] = 6 if (self.six and i % 2 == 1) else 5
+            self.msg("You hold your hand up and count your fingers." if i == 0 else "You look at your hand again.")
+        else:
+            if i > 0 and self.switch_broken:
+                self.msg("Click. Click-click. The light doesn't respond.")
+            else:
+                self.light_on = not self.light_on
+                self.msg("Click. The light turns on." if self.light_on else "Click. The light turns off.")
+
+    def look_away(self):
+        if self.check and self.check["phase"] == "look":
+            self.check["phase"] = "ceiling"
+            self.check["t"] = 0.0
+            self.msg("You look up at the ceiling... and back down.")
+
+    def space(self):
+        if self.lucid or self.flying:
+            return
+        if self.check is None:
+            self.start_check("clock")
+        else:
+            self.look_away()
+
     def hands(self):
-        self.checked_hand = True
-        self.view = ("hands", 6 if self.six else 5)
-        self.msg("You hold your hand up and count your fingers.")
+        self.start_check("hand")
 
     def declare_dream(self):
         if self.lucid or self.flying:
             return
-        self.view = None
+        self.check = None
+        self.play("im_dreaming", 1.0)
         if self.is_dream:
             self.lucid = True
             self.clown_on = False
@@ -517,19 +561,10 @@ class Game:
         else:
             self.mistake("It was real. You tried to fly and fell flat on the floor.", scare=False)
 
-    def declare_awake(self):
-        if self.lucid or self.flying:
-            return
-        self.view = None
-        if self.is_dream:
-            self.mistake("It was a dream. You believed it was real, and the clown came for you.")
-        else:
-            self.resolve("You really are awake. Your eyes grow heavy... and open again.")
-
     def mistake(self, text, scare=True):
         self.mistakes += 1
         self.pending = text
-        self.view = None
+        self.check = None
         if scare:
             self.state = "scare"
             self.scare_t = 1.0
@@ -544,6 +579,7 @@ class Game:
             self.resolve(self.pending, "MISTAKE", BLOOD)
 
     def resolve(self, text, title="", color=PHOSPHOR):
+        self.check = None
         self.wake_i += 1
         nxt = self.enter_wake if self.wake_i < WAKES else self.finish_night
         self.fade(title, text, nxt, color)
@@ -607,11 +643,22 @@ class Game:
         if self.state != "play":
             return
         self.real_minutes += dt / 12
+        if self.check and self.check["phase"] == "ceiling":
+            self.check["t"] += dt
+            if self.check["t"] >= CEILING_TIME:
+                self.check["phase"] = "look"
+                self.look()
         if self.flying:
             self.altitude += 70 * dt
             if self.altitude >= 100:
                 self.flying = False
                 self.resolve("You rise through the ceiling into white light... and wake up in your bed.")
+            return
+        if not self.is_dream:
+            if not (self.check and self.check["phase"] == "ceiling"):
+                self.calm_t -= dt
+                if self.calm_t <= 0:
+                    self.resolve("Nothing changes. You really are awake. Your eyes grow heavy... and close again.")
             return
         if self.is_dream:
             if not self.lucid and not self.clown_on:
@@ -626,6 +673,8 @@ class Game:
             pygame.display.toggle_fullscreen()
             return
         enter = k in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE)
+        if self.state == "play" and k == pygame.K_SPACE:
+            enter = False
         if self.state == "title":
             if enter:
                 self.new_game()
@@ -637,16 +686,12 @@ class Game:
         elif self.state == "play":
             if self.flying:
                 return
-            if self.view:
-                self.view = None
-                if k not in (pygame.K_h, pygame.K_1, pygame.K_2, pygame.K_KP1, pygame.K_KP2):
-                    return
-            if k == pygame.K_h:
+            if k == pygame.K_SPACE:
+                self.space()
+            elif k == pygame.K_h:
                 self.hands()
-            elif k in (pygame.K_1, pygame.K_KP1):
+            elif k in (pygame.K_LALT, pygame.K_RALT):
                 self.declare_dream()
-            elif k in (pygame.K_2, pygame.K_KP2):
-                self.declare_awake()
             elif k == pygame.K_ESCAPE:
                 self.state = "title"
                 self.stop("ambient")
@@ -669,8 +714,8 @@ class Game:
         out = []
         x = 24
         for bid, label in BUTTONS:
-            out.append((bid, label, pygame.Rect(x, H - 50, 180, 34)))
-            x += 192
+            out.append((bid, label, pygame.Rect(x, H - 50, 230, 34)))
+            x += 242
         return out
 
     def mouse_down(self, pos, button):
@@ -682,17 +727,19 @@ class Game:
             return
         for bid, _, r in self.button_rects():
             if r.collidepoint(pos):
-                self.view = None
-                if bid == "hands":
+                if bid == "check":
+                    self.space()
+                elif bid == "hands":
                     self.hands()
                 elif bid == "dream":
                     self.declare_dream()
-                elif bid == "awake":
-                    self.declare_awake()
                 return
-        if self.view:
-            self.view = None
+        if self.check and self.check["phase"] == "ceiling":
             return
+        if self.check and self.check["kind"] != "switch":
+            self.check = None
+            return
+        self.check = None
         self.interact(pos)
 
     def quit(self):
@@ -869,16 +916,19 @@ class Game:
     def hint(self):
         if self.night != 1:
             return None
+        c = self.check
         if self.wake_i == 0:
             if self.lucid:
                 return "You're lucid - the clown can't hurt you now. Click the glowing WINDOW to fly out."
-            if not self.checked_hand:
-                return "Something feels off. Press LOOK AT HANDS (or H) and count your fingers."
-            if not self.checked_switch:
-                return "Now click the LIGHT SWITCH on the wall, next to the door."
-            return "Anything strange in the room? Then decide: I'M DREAMING (1) or I'M AWAKE (2)."
+            if c is None:
+                return "Something feels off. Press SPACE: \"Am I dreaming?\" - and look at the clock."
+            if c["phase"] == "ceiling":
+                return None
+            if self.looks[c["kind"]] == 1:
+                return "Remember what you see. Press SPACE to look away at the ceiling, then look again."
+            return "Did it change? Press ALT: \"I'm dreaming!\"  Not sure? SPACE to look again, or H for your hand."
         if self.wake_i == 1:
-            return "Check again. Five fingers, the light works, nothing strange? Then you're awake."
+            return "Check again. If nothing changes, you're awake - just wait and you'll fall asleep again."
         if self.lucid:
             return "Click the glowing WINDOW to fly out."
         return "Now you're on your own. Decide before the clown reaches you."
@@ -905,10 +955,12 @@ class Game:
                 pygame.draw.circle(sc, DIM, c, 8, 1)
         if self.lucid:
             self.shadow_text("LUCID", self.f_med, OKC, (580, 12))
-        hand = "-" if not self.checked_hand else "checked"
-        light = "-" if not self.checked_switch else ("dead" if self.switch_broken else "works")
-        for i, (k, v) in enumerate((("Hand", hand), ("Light", light))):
-            self.shadow_text(f"{k}: {v}", self.f_small, DIM if v == "-" else PHOSPHOR, (W - 220, 12 + i * 18))
+        rows = []
+        for k, label in (("clock", "Clock"), ("hand", "Hand"), ("switch", "Light")):
+            n = self.looks[k]
+            rows.append((label, "-" if n == 0 else f"{n} look" + ("s" if n > 1 else "")))
+        for i, (k, v) in enumerate(rows):
+            self.shadow_text(f"{k}: {v}", self.f_small, DIM if v == "-" else PHOSPHOR, (W - 220, 8 + i * 17))
 
         h = self.hint()
         if h:
@@ -929,7 +981,7 @@ class Game:
 
         mpos = pygame.mouse.get_pos()
         for bid, label, r in self.button_rects():
-            off = self.lucid and bid != "hands"
+            off = self.lucid
             hot = r.collidepoint(mpos) and not off
             box = pygame.Surface(r.size, pygame.SRCALPHA)
             box.fill((*PHOSPHOR, 230) if hot else (*BEZEL, 200))
@@ -938,7 +990,7 @@ class Game:
             img = self.f_small.render(label, True, VOID if hot else (DIM if off else PHOSPHOR))
             sc.blit(img, img.get_rect(center=r.center))
 
-        if not self.view and not self.flying and mpos[1] < H - 60:
+        if not self.closeup() and not self.flying and mpos[1] < H - 60:
             hover = self.object_at(mpos)
             if hover:
                 label = NAMES[hover]
@@ -953,9 +1005,43 @@ class Game:
                 sc.blit(box, (bx - 7, mpos[1] + 16))
                 sc.blit(img, (bx, mpos[1] + 19))
 
+    def closeup(self):
+        c = self.check
+        return c is not None and c["phase"] == "look" and c["kind"] in ("clock", "hand")
+
+    def draw_clock_face(self, minutes):
+        sc = self.screen
+        dim = pygame.Surface((W, H), pygame.SRCALPHA)
+        dim.fill((0, 0, 0, 215))
+        sc.blit(dim, (0, 0))
+        cx, cy, rad = W // 2, H // 2, 195
+        pygame.draw.circle(sc, (40, 40, 38), (cx, cy), rad + 22)
+        pygame.draw.circle(sc, (190, 190, 180), (cx, cy), rad)
+        pygame.draw.circle(sc, (20, 20, 20), (cx, cy), rad, 3)
+        for i in range(60):
+            a = math.radians(i * 6)
+            r0 = rad - (26 if i % 5 == 0 else 12)
+            p0 = (cx + math.sin(a) * r0, cy - math.cos(a) * r0)
+            p1 = (cx + math.sin(a) * (rad - 4), cy - math.cos(a) * (rad - 4))
+            pygame.draw.line(sc, (20, 20, 20), p0, p1, 5 if i % 5 == 0 else 2)
+        for h in range(1, 13):
+            a = math.radians(h * 30)
+            img = self.f_big.render(str(h), True, (20, 20, 20))
+            sc.blit(img, img.get_rect(center=(cx + math.sin(a) * (rad - 52), cy - math.cos(a) * (rad - 52))))
+        m = minutes % 720
+        for ang, length, width in ((m / 720 * 360, rad * 0.5, 12), ((m % 60) / 60 * 360, rad * 0.78, 7)):
+            a = math.radians(ang)
+            pygame.draw.line(sc, (10, 10, 10), (cx, cy), (cx + math.sin(a) * length, cy - math.cos(a) * length), width)
+        pygame.draw.circle(sc, (10, 10, 10), (cx, cy), 12)
+
     def draw_view(self):
         sc = self.screen
-        _, n = self.view
+        c = self.check
+        if c["kind"] == "clock":
+            self.draw_clock_face(c["value"])
+            self.center_text("SPACE: look away    ALT: I'm dreaming    click: close", self.f_small, DIM, H - 132)
+            return
+        n = c["value"]
         img = self.close["hand6" if n == 6 else "hand5"]
         if img:
             sc.blit(img, (0, 0))
@@ -975,7 +1061,7 @@ class Game:
                 fx = cx + math.sin(ang) * d
                 fy = cy + 25 - math.cos(ang) * d
                 sc.blit(f, f.get_rect(center=(fx, fy)))
-        self.center_text("click to look away", self.f_small, DIM, H - 140)
+        self.center_text("SPACE: look away    ALT: I'm dreaming    click: close", self.f_small, DIM, H - 132)
 
     def draw_play(self):
         frame = self.post(self.draw_room())
@@ -983,8 +1069,17 @@ class Game:
         if self.shake_t > 0 or (self.clown_on and not self.clown_lead and self.clown_stage == 2):
             ox, oy = random.randint(-3, 3), random.randint(-3, 3)
         self.screen.fill(VOID)
+        if self.check and self.check["phase"] == "ceiling":
+            p = math.sin(math.pi * min(1.0, self.check["t"] / CEILING_TIME))
+            oy += int(p * H * 0.85)
+            self.screen.fill((24, 24, 22))
+            for y in range(0, oy, 6):
+                v = int(24 + 14 * y / max(1, oy))
+                pygame.draw.rect(self.screen, (v, v, v - 2), (0, y, W, 6))
         self.screen.blit(frame, (ox, oy))
-        if self.view:
+        if self.check and self.check["phase"] == "ceiling":
+            self.screen.blit(self.grain[int(self.t * 30) % 4], (0, 0))
+        if self.closeup():
             self.draw_view()
         self.draw_hud()
 
@@ -1026,9 +1121,10 @@ class Game:
             self.center_text("LUCID", self.f_title, PHOSPHOR, 90)
         lines = [
             "You fall asleep in your room, and wake up... in your room.",
-            "Each night you wake up 3 times. Are you dreaming, or awake?",
-            "Count your fingers. Try the light switch. Look for anything strange.",
-            "Then press I'M DREAMING or I'M AWAKE. Three mistakes and the clown wins.",
+            "SPACE: \"Am I dreaming?\" Look at the clock, look away, look at it again.",
+            "H: your hand. Click: the light switch. Same trick - look, look away, look again.",
+            "Something changed? ALT: \"I'm dreaming!\"   Nothing changed? Wait, and sleep comes.",
+            "Three mistakes and the clown wins.",
         ]
         for i, t in enumerate(lines):
             self.center_text(t, self.f_ui, PHOSPHOR if i == 0 else DIM, 330 + i * 30)

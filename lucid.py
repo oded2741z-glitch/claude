@@ -48,6 +48,7 @@ NAMES = {
     "clown": "The clown", "clock": "Alarm clock", "switch": "Light switch", "lamp": "Lamp",
     "window": "Window", "mirror": "Mirror", "shadow": "Under the desk", "desk": "Notebook",
     "door": "Door", "blocks": "Toy blocks", "bed": "Bed", "closet": "Wardrobe",
+    "clock2": "Clock", "door2": "Door",
 }
 
 CHANGEABLE = ("clown", "shadow", "closet")
@@ -75,6 +76,22 @@ SPAWN_TEXT = {
 }
 
 PROC_ANOM = ["no_notebook", "window_bright", "mirror_dark", "tilt", "wobble"]
+
+BIG_ANOM = {"D08_long_room", "D10_wallpaper_eyes"}
+ANOM_GROUPS = [
+    {"D02_moon", "D07_window_wall", "C03_curtains", "window_bright"},
+    {"D05_mirror_wrong", "mirror_dark"},
+    {"D01_two_clocks", "D04_extra_door"},
+]
+REPLACES = {"window_bright": "D02_moon"}
+
+EXTRA_SPOTS = {
+    "D01_two_clocks": [("clock2", S(705, 395, 125, 55))],
+    "D04_extra_door": [("door2", S(640, 230, 245, 300))],
+}
+MOVED_SPOTS = {
+    "D08_long_room": {"window": S(1080, 315, 135, 205), "door": S(1240, 335, 135, 250), "switch": S(1205, 415, 40, 45)},
+}
 
 NOTEBOOK_TEXT = ["Monday", "Math homework: page 42, ex. 1-6", "Return the library book", "Ask mom about Saturday"]
 
@@ -285,11 +302,19 @@ class Game:
         n = self.night
         self.p = max(0.45, 0.92 - 0.1 * (n - 1))
         if self.is_dream:
-            pool = self.dream_imgs + PROC_ANOM
+            pool = self.dream_imgs + [a for a in PROC_ANOM if REPLACES.get(a) not in self.patches]
             k = random.randint(max(1, 2 - n // 2), max(1, 3 - n // 3))
-            self.anom = set(random.sample(pool, min(k, len(pool))))
+            self.anom = set()
+            random.shuffle(pool)
+            for a in pool:
+                if len(self.anom) >= k:
+                    break
+                if not self.conflicts(a):
+                    self.anom.add(a)
             if self.cosmetic and random.random() < 0.5:
-                self.anom.add(random.choice(self.cosmetic))
+                c = random.choice(self.cosmetic)
+                if not self.conflicts(c):
+                    self.anom.add(c)
         else:
             self.anom = set(random.sample(self.cosmetic, random.randint(0, 1))) if self.cosmetic else set()
         self.light_on = False
@@ -328,6 +353,23 @@ class Game:
         self.view = None
         self.state = "play"
 
+    def conflicts(self, a):
+        for b in self.anom:
+            if a in self.patches and b in self.patches and (a in BIG_ANOM or b in BIG_ANOM):
+                return True
+            if any(a in g and b in g for g in ANOM_GROUPS):
+                return True
+        return False
+
+    def hotspots(self):
+        spots = []
+        for a in self.anom:
+            spots += EXTRA_SPOTS.get(a, [])
+        moved = {}
+        for a in self.anom:
+            moved.update(MOVED_SPOTS.get(a, {}))
+        return spots + [(nm, moved.get(nm, r)) for nm, r in HOTSPOTS]
+
     def random_time(self, garbled=False):
         if garbled:
             return f"{random.randint(13, 39)}:{random.randint(60, 99)}"
@@ -358,7 +400,7 @@ class Game:
             (cx, cy), sc = self.clown_anchor()
             if math.hypot(x - cx, y - cy) < 70 * sc:
                 return "clown"
-        for nm, r in HOTSPOTS:
+        for nm, r in self.hotspots():
             if r.collidepoint(x, y):
                 return nm
         return None
@@ -416,12 +458,29 @@ class Game:
             self.notes["Light"] = "works"
             self.msg("Click. The light turns on." if self.light_on else "Click. The light turns off.")
 
+    def use_clock2(self):
+        s = self.random_time()
+        self.view = ("clock", s)
+        self.msg(f"A second clock? You only own one. This one reads {s}.")
+
+    def use_door2(self):
+        self.msg("A second door. Your room has only one door.")
+
     def use_lamp(self):
-        self.msg("The lamp's bulb burned out weeks ago.")
+        if "D06_upside_lamp" in self.anom:
+            self.msg("The lamp is standing on its head.")
+        else:
+            self.msg("The lamp's bulb burned out weeks ago.")
 
     def use_window(self):
-        if "window_bright" in self.anom:
+        if "D07_window_wall" in self.anom:
+            self.msg("There is no window. There was always a window here.")
+        elif "window_bright" in self.anom or "D02_moon" in self.anom:
             self.msg("The moon is enormous. It fills the whole window.")
+        elif "C03_curtains" in self.anom:
+            self.msg("The curtains are closed. Did you close them?")
+        elif "D08_long_room" in self.anom:
+            self.msg("The window is so far away. The room keeps going.")
         else:
             self.msg("Bare trees. A streetlight. A quiet street.")
 
@@ -435,6 +494,8 @@ class Game:
             return
         if "mirror_dark" in self.anom:
             self.msg("The mirror shows nothing. Not even you.")
+        elif "D05_mirror_wrong" in self.anom:
+            self.msg("The mirror shows a bright corridor. Not your room. Not you.")
         elif self.is_dream and random.random() < self.p:
             self.msg(random.choice([
                 "Your reflection blinks a moment too late.",
@@ -453,16 +514,28 @@ class Game:
             self.msg("Just darkness under the desk.")
 
     def use_door(self):
-        if self.is_dream and random.random() < self.p:
+        if "D03_door_no_handle" in self.anom:
+            self.msg("The door has no handle. No keyhole. No way out.")
+        elif self.is_dream and random.random() < self.p:
             self.msg("You open the door... onto this same room. You close it again.")
         else:
             self.msg("The hallway is dark. Better to stay in.")
 
     def use_blocks(self):
-        self.msg("Your old toy blocks. You stopped playing with them years ago.")
+        if "C02_blocks" in self.anom:
+            self.msg("Your toy blocks are gone. Did someone tidy up?")
+        else:
+            self.msg("Your old toy blocks. You stopped playing with them years ago.")
 
     def use_bed(self):
-        self.msg("Your bed. Still warm.")
+        if "D09_floating_bed" in self.anom:
+            self.msg("Your bed is floating a hand's width above the floor.")
+        elif "C01_blanket" in self.anom:
+            self.msg("The blanket is folded. You don't remember folding it.")
+        elif "C04_book" in self.anom:
+            self.msg("A book on your bed. You must have been reading.")
+        else:
+            self.msg("Your bed. Still warm.")
 
     def use_closet(self):
         if self.closet_sealed:
@@ -597,7 +670,8 @@ class Game:
             self.lead_t = 3.5
             self.msg("The clown appears, but he doesn't chase you. He walks to the mirror and looks back at you.")
             return
-        spots = [s for s in CLOWN_SPOTS if not (s == "closet" and self.closet_sealed)]
+        spots = [s for s in CLOWN_SPOTS if not (s == "closet" and self.closet_sealed)
+                 and not (s == "door" and "D08_long_room" in self.anom)]
         self.clown_spot = random.choice(spots)
         if self.clown_spot == "closet":
             self.closet_open = False
@@ -860,10 +934,9 @@ class Game:
         pygame.draw.ellipse(frame, (250, 250, 250), (x - 12, y - 22, 12, 18))
 
     def static_layers(self):
-        names = []
+        names = sorted((a for a in self.anom if a in self.patches), key=lambda a: (a not in BIG_ANOM, a))
         if "notebook" in self.patches and "no_notebook" not in self.anom:
             names.append("notebook")
-        names += sorted(a for a in self.anom if a in self.patches)
         clown_closet = self.clown_on and self.clown_spot == "closet" and self.clown_stage == 1 and not self.clown_lead
         if self.closet_sealed and "L02_closet_sealed" in self.patches:
             names.append("L02_closet_sealed")

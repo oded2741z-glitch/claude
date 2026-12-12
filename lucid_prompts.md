@@ -4,7 +4,7 @@
 
 1. Generate the **base room** first (01_room_dark.jpg). Every other room image must keep the exact same camera, framing and furniture.
 2. For every room variant, use your tool's **image edit / reference image / inpainting** mode with the base room as input, and change only the part described. Do not regenerate the whole room from scratch.
-3. Size: 1920x1080 (16:9), JPG. Videos: 1920x1080, MP4, 3-6 seconds unless noted.
+3. Size: same as the base room (2000x1125, 16:9), JPG. Videos: 1920x1080, MP4, 3-6 seconds unless noted.
 4. Paste the STYLE block at the end of every prompt.
 5. Keep the file names exactly as written - the code will load them by name.
 
@@ -17,7 +17,7 @@ Black and white photograph, heavy film grain, 1970s, realistic, cinematic horror
 ## THE ROOM (repeat this description in every room prompt)
 
 ```
-First-person view standing in the middle of a small old child's bedroom at night, looking at the back wall. On the left: a tall wooden wardrobe with two closed doors. Back wall, left side: a single wooden bed with a rumpled blanket and one pillow; next to it a small nightstand with a small lamp (off) and a digital alarm clock whose display is completely dark and blank. Back wall, center: a window with thin curtains, a streetlight glowing outside. Back wall, right side: a wooden door, and next to it an old round light switch on the wall. On the right wall: a tall standing mirror in a wooden frame, and a small desk with an open notebook with blank pages. Bottom right: an empty dark corner of the floor. A few wooden toy blocks on the floor.
+First-person view standing in the middle of a small old child's bedroom at night, looking at the back wall. On the left: a tall wooden wardrobe with two closed doors. Back wall, left side: a single wooden bed with a rumpled blanket and one pillow; next to it a small nightstand with a small lamp (off) and a digital alarm clock whose display is completely dark and blank. Back wall, center: a window with thin curtains, a streetlight glowing outside. Back wall, right side: a wooden door, and next to it an old round light switch on the wall. On the right wall: a tall standing mirror in a wooden frame, and a small desk with an open notebook with blank pages. Under the desk on the right: a deep dark shadow. A few wooden toy blocks on the floor in front of the bed.
 ```
 
 > The clock display and notebook pages are blank on purpose: the game draws the time and the text on top of them, so they can change.
@@ -38,7 +38,7 @@ First-person view standing in the middle of a small old child's bedroom at night
 | File | Change |
 |---|---|
 | `changes/C01_blanket.jpg` | The blanket is folded neatly at the foot of the bed instead of rumpled. |
-| `changes/C02_blocks.jpg` | The toy blocks are stacked into a small tower instead of scattered. |
+| `changes/C02_blocks.jpg` | The toy blocks are gone from the floor. |
 | `changes/C03_curtains.jpg` | The curtains are fully closed. |
 | `changes/C04_book.jpg` | A closed book lies on the bed. |
 
@@ -69,7 +69,7 @@ A tall thin jester clown with a black-and-white two-pointed jester hat with bell
 | `changes/K01_clown_closet.jpg` | The wardrobe doors are open and the jester clown stands inside among the clothes, staring at the viewer. |
 | `changes/K02_clown_under_bed.jpg` | The jester clown's face and two gloved hands peek out from under the bed. |
 | `changes/K03_clown_mirror.jpg` | The jester clown is visible only inside the mirror, standing where the viewer should be reflected. |
-| `changes/K04_clown_corner.jpg` | The jester clown crouches in the dark corner bottom right, grinning. |
+| `changes/K04_clown_corner.jpg` | The jester clown crouches in the dark shadow under the desk, grinning. |
 | `changes/K05_clown_door.jpg` | The door is half open and the jester clown leans in from the dark hallway. |
 | `changes/K06_clown_close.jpg` | The jester clown stands very close, filling the right half of the frame, leaning toward the viewer. |
 
@@ -77,10 +77,10 @@ A tall thin jester clown with a black-and-white two-pointed jester hat with bell
 
 | File | Change |
 |---|---|
-| `changes/L01_shadow_balloon.jpg` | In the dark corner bottom right, instead of shadow, a single shiny balloon floats on a string, softly lit. |
+| `changes/L01_shadow_balloon.jpg` | Under the desk, instead of the dark shadow, a single shiny balloon floats on a string, softly lit. |
 | `changes/L02_closet_sealed.jpg` | The wardrobe doors are shut and wrapped in glowing white light lines, like light ribbons sealing it. |
-| `changes/L03_clown_duck.jpg` | Where the clown stood (corner bottom right), a big rubber duck wearing a tiny jester hat sits on the floor. |
-| `changes/L04_clown_small.jpg` | The jester clown in the corner looks tiny, the size of a toy, sitting sadly on a toy block. |
+| `changes/L03_clown_duck.jpg` | Under the desk, where the clown crouched, a big rubber duck wearing a tiny jester hat sits on the floor. |
+| `changes/L04_clown_small.jpg` | The jester clown under the desk looks tiny, the size of a toy, sitting sadly on a toy block. |
 
 ## F. Reality-check close-ups (full frame, first-person)
 
@@ -108,7 +108,7 @@ A tall thin jester clown with a black-and-white two-pointed jester hat with bell
 | `video/scare_closet.mp4` | The jester clown bursts out of the wardrobe straight at the camera, mouth wide open. 2 s. |
 | `video/scare_bed.mp4` | The jester clown crawls fast from under the bed and lunges at the camera. 2 s. |
 | `video/scare_mirror.mp4` | The jester clown steps out of the mirror and lunges at the camera. 2 s. |
-| `video/scare_corner.mp4` | The jester clown rises from the dark corner and lunges at the camera. 2 s. |
+| `video/scare_corner.mp4` | The jester clown crawls out from under the desk and lunges at the camera. 2 s. |
 | `video/clown_lead.mp4` | The jester clown, not threatening, slowly walks to the mirror, looks back at the camera sadly, and steps into the mirror; the mirror surface ripples like water. 6 s. |
 | `video/secret_room.mp4` | A mirrored version of the same child's bedroom, slightly different, gray and foggy; the jester clown sits on the edge of the bed with his back half turned, looking at his gloved hand, counting his fingers. 6 s. |
 | `video/morning.mp4` | THE ROOM at morning: soft sunlight through the window, dust in the air, calm, light slowly growing brighter. 5 s. |

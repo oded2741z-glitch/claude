@@ -52,7 +52,7 @@ NAMES = {
 }
 
 CHANGEABLE = ("clown", "shadow", "closet")
-CLOCK_DISPLAY = S(944, 588, 34, 18)
+CLOCK_DISPLAY = S(952, 589, 50, 19)
 WINDOW_GLASS = S(990, 190, 105, 375)
 MIRROR_GLASS = S(1555, 345, 130, 400)
 NOTEBOOK_AT = P(1600, 680)
@@ -1001,6 +1001,8 @@ class Game:
             g.fill((0, 0, 0, 215))
             frame.blit(g, MIRROR_GLASS.topleft)
         digits = self.f_tiny.render(self.clock_now(), True, BLOOD)
+        k = min((CLOCK_DISPLAY.w - 2) / digits.get_width(), (CLOCK_DISPLAY.h - 1) / digits.get_height())
+        digits = pygame.transform.smoothscale(digits, (max(1, round(digits.get_width() * k)), max(1, round(digits.get_height() * k))))
         frame.blit(digits, digits.get_rect(center=CLOCK_DISPLAY.center))
 
         if self.clown_on:

@@ -19,6 +19,20 @@ ACCENT = (255, 102, 0)
 DANGER = (255, 0, 0)
 LUCID_C = (90, 200, 255)
 DARK = (6, 6, 18)
+VX, VY = ROOM.centerx, ROOM.bottom - 30
+
+BUTTONS = [
+    ("hands", "Look at hands", pygame.Rect(18, HUD_Y + 100, 150, 26)),
+    ("dream", "I'm dreaming", pygame.Rect(178, HUD_Y + 100, 150, 26)),
+    ("awake", "I'm awake", pygame.Rect(338, HUD_Y + 100, 150, 26)),
+    ("fly", "Fly (hold)", pygame.Rect(498, HUD_Y + 100, 150, 26)),
+]
+
+NAMES = {
+    "clown": "The clown", "clock": "Clock", "clock2": "Clock?", "switch": "Light switch",
+    "mirror": "Mirror", "window": "Window", "door": "Door", "closet": "Closet",
+    "desk": "Desk", "bed": "Bed", "shadow": "Dark corner",
+}
 
 COSMETIC = ["rug_color", "pillows"]
 STRANGE = ["bed_shift", "two_clocks", "window_moved", "desk_moved", "wobble", "wall_hue", "door_far"]
@@ -37,12 +51,6 @@ def base_layout():
         "door": pygame.Rect(ROOM.right - 140, ROOM.bottom - 8, 100, 16),
         "shadow": pygame.Rect(ROOM.x + 10, ROOM.bottom - 110, 100, 100),
     }
-
-
-def rect_dist(px, py, r):
-    cx = max(r.left, min(px, r.right))
-    cy = max(r.top, min(py, r.bottom))
-    return math.hypot(px - cx, py - cy)
 
 
 class Game:
@@ -135,8 +143,8 @@ class Game:
         else:
             self.anom = set(random.sample(COSMETIC, random.randint(0, 1)))
         self.L = self.build_layout()
-        self.px = float(self.L["bed"].right + 35)
-        self.py = float(self.L["bed"].centery)
+        self.fly_held = False
+        self.lamp_pos = (VX, ROOM.centery)
         self.light_on = False
         self.closet_open = False
         self.closet_sealed = False
@@ -181,36 +189,34 @@ class Game:
         self.msgs.append(text)
         self.msgs = self.msgs[-3:]
 
-    def blocked(self, x, y):
-        r = 13
-        if x - r < ROOM.x or x + r > ROOM.right or y - r < ROOM.y or y + r > ROOM.bottom:
-            return True
-        if self.altitude > 5:
-            return False
-        pr = pygame.Rect(x - r, y - r, 2 * r, 2 * r)
-        return any(pr.colliderect(self.L[k]) for k in ("bed", "closet", "desk"))
+    def object_at(self, pos):
+        x, y = pos
+        if self.clown_on and math.hypot(x - self.cx, y - (self.cy - 10)) < 34:
+            return "clown"
+        for nm in ("clock2", "clock", "switch", "mirror", "window", "door", "closet", "desk", "bed", "shadow"):
+            if nm in self.L and self.L[nm].inflate(12, 12).collidepoint(x, y):
+                return nm
+        return None
 
-    def nearest(self):
-        names = ["clock", "switch", "closet", "mirror", "bed", "window", "door", "shadow", "desk"]
-        if "clock2" in self.L:
-            names.append("clock2")
-        best, bd = None, 48
-        for nm in names:
-            d = rect_dist(self.px, self.py, self.L[nm])
-            if d < bd:
-                best, bd = nm, d
-        return best
-
-    def interact(self):
-        nm = self.nearest()
+    def interact(self, pos):
+        nm = self.object_at(pos)
         if nm is None:
-            self.msg("Nothing within reach.")
             return
+        if nm != "clock":
+            self.clock_away = True
         getattr(self, "use_" + nm)()
+
+    def use_clown(self):
+        if self.clown_lead:
+            self.msg("He isn't chasing you. He wants you to follow him to the mirror.")
+        elif self.lucid:
+            self.msg("A sad, small clown. Right-click to change him with a thought.")
+        else:
+            self.msg("You can't look away from the painted smile.")
 
     def use_clock(self):
         if not self.clock_away:
-            self.msg("You're still staring at the clock. Look away first, then check again.")
+            self.msg("You're still staring at the clock. Look at something else first, then check again.")
             return
         self.clock_away = False
         if self.is_dream:
@@ -295,6 +301,7 @@ class Game:
             self.msg("Just a dark corner.")
 
     def hands(self):
+        self.clock_away = True
         n = 6 if self.six else 5
         self.notes["Fingers"] = str(n)
         counting = ", ".join(str(i) for i in range(1, n + 1))
@@ -347,26 +354,29 @@ class Game:
         self.layer_i += 1
         self.fade("", f"You really are awake. {self.fmt_real()}. Your eyes grow heavy... and open again.", self.enter_layer)
 
-    def transform(self):
+    def transform(self, pos):
+        nm = self.object_at(pos)
+        if nm is None:
+            return
         if not self.lucid:
             self.msg("You concentrate... nothing happens. You don't believe this is a dream.")
             return
         if self.lucidity < 15:
             self.msg("Not enough lucidity left.")
             return
-        if self.clown_on and self.clown_funny <= 0 and not self.clown_lead and math.hypot(self.cx - self.px, self.cy - self.py) <= 300:
+        if nm == "clown" and self.clown_funny <= 0 and not self.clown_lead:
             self.clown_funny = 15.0
             self.msg("With a thought, the clown becomes a rubber duck. Squeak.")
-        elif not self.shadow_ball and rect_dist(self.px, self.py, self.L["shadow"]) <= 300:
+        elif nm == "shadow" and not self.shadow_ball:
             self.shadow_ball = True
             self.fear = max(0.0, self.fear - 10)
             self.msg("The shadow in the corner curls up into a bouncing red ball.")
-        elif not self.closet_sealed and rect_dist(self.px, self.py, self.L["closet"]) <= 420:
+        elif nm == "closet" and not self.closet_sealed:
             self.closet_open = False
             self.closet_sealed = True
             self.msg("You will the closet shut. It slams and seals. Nothing comes out of there now.")
         else:
-            self.msg("Nothing nearby to change. Get closer.")
+            self.msg("That doesn't need changing.")
             return
         self.lucidity -= 15
 
@@ -438,14 +448,14 @@ class Game:
                 self.clown_arrived = True
                 self.msg("The mirror ripples like water. The clown waits for you.")
             return
-        dx, dy = self.px - self.cx, self.py - self.cy
+        dx, dy = VX - self.cx, VY - self.cy
         d = math.hypot(dx, dy) or 1
         spd = 24 if self.lucid else 48 + self.fear * 0.9 + self.clown_bonus
         self.cx += dx / d * spd * dt
         self.cy += dy / d * spd * dt
         if not self.lucid and d < 260:
             self.fear += 1.5 * dt
-        if d < 28 and self.altitude < 20:
+        if d < 30 and self.altitude < 20:
             if self.lucid:
                 self.lucidity -= 20
                 self.cx = max(ROOM.x + 20, min(ROOM.right - 20, self.cx - dx / d * 140))
@@ -470,22 +480,11 @@ class Game:
         self.real_minutes += dt / 12
         self.decl_cd -= dt
         keys = pygame.key.get_pressed()
-        dx = (keys[pygame.K_d] or keys[pygame.K_RIGHT]) - (keys[pygame.K_a] or keys[pygame.K_LEFT])
-        dy = (keys[pygame.K_s] or keys[pygame.K_DOWN]) - (keys[pygame.K_w] or keys[pygame.K_UP])
-        if dx and dy:
-            dx *= 0.7071
-            dy *= 0.7071
-        spd = 220 if self.altitude > 5 else 185
-        nx = self.px + dx * spd * dt
-        if not self.blocked(nx, self.py):
-            self.px = nx
-        ny = self.py + dy * spd * dt
-        if not self.blocked(self.px, ny):
-            self.py = ny
-        if rect_dist(self.px, self.py, self.L["clock"]) > 110:
-            self.clock_away = True
+        mx, my = pygame.mouse.get_pos()
+        if my < HUD_Y:
+            self.lamp_pos = (mx, my)
 
-        if self.lucid and keys[pygame.K_f]:
+        if self.lucid and (keys[pygame.K_f] or self.fly_held):
             self.flying = True
             self.altitude += 38 * dt
             self.lucidity -= 9 * dt
@@ -537,16 +536,12 @@ class Game:
             if enter and self.fade_t > 0.5:
                 self.fade_next()
         elif self.state == "play":
-            if k == pygame.K_e:
-                self.interact()
-            elif k == pygame.K_h:
+            if k == pygame.K_h:
                 self.hands()
             elif k in (pygame.K_1, pygame.K_KP1):
                 self.declare_dream()
             elif k in (pygame.K_2, pygame.K_KP2):
                 self.declare_awake()
-            elif k == pygame.K_q:
-                self.transform()
             elif k == pygame.K_f and not self.lucid:
                 self.msg("You jump. Gravity wins.")
             elif k == pygame.K_ESCAPE:
@@ -565,6 +560,33 @@ class Game:
         elif self.state in ("end_normal", "end_secret"):
             if enter or k == pygame.K_ESCAPE:
                 self.state = "title"
+
+    def mouse_down(self, pos, button):
+        if self.state != "play":
+            if button == 1:
+                self.key(pygame.K_RETURN)
+            return
+        if pos[1] >= HUD_Y:
+            if button != 1:
+                return
+            for bid, _, r in BUTTONS:
+                if r.collidepoint(pos):
+                    if bid == "hands":
+                        self.hands()
+                    elif bid == "dream":
+                        self.declare_dream()
+                    elif bid == "awake":
+                        self.declare_awake()
+                    elif bid == "fly":
+                        if self.lucid:
+                            self.fly_held = True
+                        else:
+                            self.msg("You jump. Gravity wins.")
+            return
+        if button == 1:
+            self.interact(pos)
+        elif button == 3:
+            self.transform(pos)
 
     def quit(self):
         pygame.quit()
@@ -689,15 +711,13 @@ class Game:
             alpha = 120 if (self.lucid and not self.clown_lead) else 255
             if self.clown_lead:
                 alpha = 200
-            self.draw_clown(s, int(self.cx), int(self.cy), alpha, self.clown_funny > 0, 0.8 if self.lucid else 1.0)
+            d = math.hypot(VX - self.cx, VY - self.cy)
+            scale = (0.8 + max(0.0, 1 - d / 500) * 0.9) * (0.7 if self.lucid and not self.clown_lead else 1.0)
+            self.draw_clown(s, int(self.cx), int(self.cy), alpha, self.clown_funny > 0, scale)
 
-        r = 13 * (1 + self.altitude / 110)
-        lift = self.altitude * 0.5
-        pygame.draw.ellipse(s, (25, 22, 20), (self.px - 13, self.py + 6, 26, 10))
-        bx, by = int(self.px), int(self.py - lift)
-        pygame.draw.circle(s, (70, 110, 160), (bx, by + 4), int(r))
-        pygame.draw.circle(s, (225, 200, 170), (bx, by - int(r * 0.55)), int(r * 0.65))
-        pygame.draw.circle(s, (60, 40, 30), (bx, by - int(r * 0.75)), int(r * 0.5), 0, True, True)
+        hover = self.object_at(pygame.mouse.get_pos()) if pygame.mouse.get_pos()[1] < HUD_Y else None
+        if hover and hover != "clown":
+            pygame.draw.rect(s, ACCENT, self.L[hover].inflate(12, 12), 1, border_radius=4)
 
         alpha = 60 if self.light_on else 175
         radius = 150
@@ -707,7 +727,7 @@ class Game:
         dark = pygame.Surface((W, HUD_Y), pygame.SRCALPHA)
         dark.fill((*DARK, alpha))
         g = self.glow(radius, alpha)
-        dark.blit(g, (int(self.px) - radius, int(self.py) - radius), special_flags=pygame.BLEND_RGBA_MIN)
+        dark.blit(g, (self.lamp_pos[0] - radius, self.lamp_pos[1] - radius), special_flags=pygame.BLEND_RGBA_MIN)
         s.blit(dark, (0, 0))
 
         if self.lucid:
@@ -724,6 +744,14 @@ class Game:
             self.vignette.set_alpha(int(min(255, self.fear * 2.4)))
             s.blit(self.vignette, (0, 0))
 
+        if hover:
+            label = NAMES[hover] + ("   (right-click: change)" if self.lucid and hover in ("clown", "shadow", "closet") else "")
+            img = self.f_small.render(label, True, TEXT)
+            mx, my = pygame.mouse.get_pos()
+            bx = min(mx + 16, W - img.get_width() - 10)
+            pygame.draw.rect(s, BAR, (bx - 6, my + 14, img.get_width() + 12, 22))
+            s.blit(img, (bx, my + 17))
+
     def draw_play(self):
         self.draw_world()
         amp = 0.0
@@ -735,6 +763,13 @@ class Game:
         if self.fear > 80:
             ox, oy = random.randint(-2, 2), random.randint(-2, 2)
         self.screen.fill(BAR)
+        if self.altitude > 0:
+            z = 1 + self.altitude / 250
+            zw, zh = int(W * z), int(HUD_Y * z)
+            zoomed = pygame.transform.scale(self.world, (zw, zh))
+            self.world.blit(zoomed, (-(zw - W) // 2, -(zh - HUD_Y) // 2))
+            if self.altitude >= 60:
+                pygame.draw.rect(self.world, (255, 255, 255), (0, 0, W, HUD_Y), 3)
         if amp > 0:
             for y in range(0, HUD_Y, 4):
                 off = int(math.sin(self.t * 2 + y * 0.03) * amp)
@@ -770,8 +805,13 @@ class Game:
         nx = 730
         for i, (k, v) in enumerate(self.notes.items()):
             self.text(f"{k}: {v}", nx, y + i * 15 - 8, MUTED if v == "-" else TEXT, self.f_small)
-        self.text("WASD move  E interact  H hands  1 'I'm dreaming'  2 'I'm awake'  Q change  F hold: fly  Esc menu",
-                  18, H - 20, MUTED, self.f_small)
+        mpos = pygame.mouse.get_pos()
+        for bid, label, r in BUTTONS:
+            off = bid == "fly" and not self.lucid
+            hot = r.collidepoint(mpos) and not off
+            pygame.draw.rect(sc, CTRL, r)
+            pygame.draw.rect(sc, ACCENT if hot or (bid == "fly" and self.flying) else BAR, r, 1)
+            self.text(label, r.centerx, r.y + 4, MUTED if off else TEXT, self.f_small, True)
 
     def text(self, t, x, y, color, font, center=False):
         img = font.render(t, True, color)
@@ -791,18 +831,19 @@ class Game:
             ("You fall asleep in your room, and wake up... in your room.", TEXT, self.f_med),
             ("But something is slightly wrong.", TEXT, self.f_med),
             ("", TEXT, self.f_small),
-            ("Reality checks: read the clock, walk away, read it again (E).", MUTED, self.f_small),
-            ("Count your fingers (H). Try the light switch (E). Look around.", MUTED, self.f_small),
-            ("Decide: press 1 for 'I'm dreaming', 2 for 'I'm awake'. Wrong guesses feed the fear.", MUTED, self.f_small),
+            ("Click things to inspect them. Your cursor is your flashlight.", MUTED, self.f_small),
+            ("Reality checks: read the clock, look at something else, read it again.", MUTED, self.f_small),
+            ("Look at your hands and count your fingers. Try the light switch.", MUTED, self.f_small),
+            ("Then decide: 'I'm dreaming' or 'I'm awake'. Wrong guesses feed the fear.", MUTED, self.f_small),
             ("", TEXT, self.f_small),
-            ("While lucid: Q reshapes things near you, hold F to fly.", MUTED, self.f_small),
-            ("Release F above the ceiling line to wake up. Fly too high and the dream breaks.", MUTED, self.f_small),
+            ("While lucid: right-click the shadow, the closet or the clown to change it.", MUTED, self.f_small),
+            ("Hold Fly, and let go once you pass the ceiling to wake up. Fly too high and the dream breaks.", MUTED, self.f_small),
             ("Every power costs lucidity. Run out, and the Sandman Clown comes back.", MUTED, self.f_small),
             ("", TEXT, self.f_small),
             ("Survive 5 nights.", TEXT, self.f_med),
         ], 190, 28)
         if int(self.t * 2) % 2 == 0:
-            self.text("Press Enter to begin", W // 2, 590, ACCENT, self.f_med, True)
+            self.text("Click or press Enter to begin", W // 2, 590, ACCENT, self.f_med, True)
         self.text("Esc to quit", W // 2, 630, MUTED, self.f_small, True)
 
     def draw_fade(self):
@@ -868,6 +909,10 @@ class Game:
                     self.quit()
                 if e.type == pygame.KEYDOWN:
                     self.key(e.key)
+                if e.type == pygame.MOUSEBUTTONDOWN:
+                    self.mouse_down(e.pos, e.button)
+                if e.type == pygame.MOUSEBUTTONUP and e.button == 1 and self.state == "play":
+                    self.fly_held = False
             self.update(dt)
             self.draw()
             pygame.display.flip()

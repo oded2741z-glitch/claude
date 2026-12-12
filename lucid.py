@@ -56,16 +56,18 @@ CLOCK_DISPLAY = S(944, 588, 34, 18)
 WINDOW_GLASS = S(990, 190, 105, 375)
 MIRROR_GLASS = S(1555, 345, 130, 400)
 NOTEBOOK_AT = P(1600, 680)
-CLOSE_POS = P(1700, 380)
-LEAD_POS = P(1450, 560)
+CLOSE_POS = P(1500, 420)
+CLOSE_FACE = P(1520, 250)
+LEAD_POS = P(1610, 580)
 
 CLOWN_SPOTS = {
-    "closet": (P(290, 560), 1.0, "K01_clown_closet"),
-    "bed": (P(660, 930), 0.7, "K02_clown_under_bed"),
-    "mirror": (P(1620, 520), 0.8, "K03_clown_mirror"),
-    "desk": (P(1790, 980), 0.75, "K04_clown_corner"),
-    "door": (P(1390, 520), 1.0, "K05_clown_door"),
+    "closet": (P(370, 560), 1.0, "K01_clown_closet", 140),
+    "bed": (P(810, 830), 0.7, "K02_clown_under_bed", 80),
+    "mirror": (P(1610, 580), 0.8, "K03_clown_mirror", 100),
+    "desk": (P(1640, 940), 0.75, "K04_clown_corner", 100),
+    "door": (P(1310, 520), 1.0, "K05_clown_door", 130),
 }
+FULL_FRAME = {"K06_clown_close"}
 
 SPAWN_TEXT = {
     "closet": "The wardrobe door creaks open by itself.",
@@ -205,10 +207,15 @@ class Game:
         self.dark_arr = pygame.surfarray.array3d(self.base_dark).astype(np.int16)
         self.light_arr = pygame.surfarray.array3d(self.base_light).astype(np.int16)
         self.patches = {}
+        self.full = {}
         files = sorted(glob.glob(os.path.join(ASSETS, "room", "0[3-9]_*.jpg")))
         files += sorted(glob.glob(os.path.join(ASSETS, "changes", "*.jpg")))
         for f in files:
             surf = pygame.transform.smoothscale(pygame.image.load(f).convert(), (W, H))
+            key = os.path.splitext(os.path.basename(f))[0]
+            if key in FULL_FRAME:
+                self.full[key] = surf
+                continue
             p = self.make_patch(surf)
             if p:
                 self.patches[os.path.splitext(os.path.basename(f))[0]] = p
@@ -388,17 +395,17 @@ class Game:
 
     def clown_anchor(self):
         if self.clown_lead:
-            return LEAD_POS, 0.9
+            return LEAD_POS, 0.9, 100
         if self.clown_stage == 2:
-            return CLOSE_POS, 1.0
-        pos, scale, _ = CLOWN_SPOTS[self.clown_spot]
-        return pos, scale
+            return CLOSE_POS, 1.0, 190
+        pos, scale, _, hit = CLOWN_SPOTS[self.clown_spot]
+        return pos, scale, hit
 
     def object_at(self, pos):
         x, y = pos
         if self.clown_on:
-            (cx, cy), sc = self.clown_anchor()
-            if math.hypot(x - cx, y - cy) < 70 * sc:
+            (cx, cy), sc, hit = self.clown_anchor()
+            if math.hypot(x - cx, y - cy) < hit:
                 return "clown"
         for nm, r in self.hotspots():
             if r.collidepoint(x, y):
@@ -1000,11 +1007,12 @@ class Game:
             ghost = self.lucid and not self.clown_lead
             alpha = 110 if ghost else 255
             if self.clown_funny > 0:
-                pos, sc = self.clown_anchor()
+                pos, sc, _ = self.clown_anchor()
                 self.draw_duck(frame, (pos[0], pos[1] + 40), sc)
             elif self.clown_lead:
-                if "K03_clown_mirror" in self.patches and self.clown_arrived:
-                    self.blit_patch(frame, "K03_clown_mirror", 230)
+                if "K03_clown_mirror" in self.patches:
+                    a = 230 if self.clown_arrived else int(230 * max(0.0, 1 - self.lead_t / 3.5))
+                    self.blit_patch(frame, "K03_clown_mirror", a)
                 else:
                     self.blit_clown(frame, LEAD_POS, 0.9, 210)
                 if self.clown_arrived:
@@ -1013,14 +1021,17 @@ class Game:
                     g.fill((255, 255, 255, v))
                     frame.blit(g, MIRROR_GLASS.topleft)
             elif self.clown_stage == 2:
-                if "K06_clown_close" in self.patches:
-                    self.blit_patch(frame, "K06_clown_close", alpha)
+                if "K06_clown_close" in self.full:
+                    img = self.full["K06_clown_close"]
+                    img.set_alpha(alpha)
+                    frame.blit(img, (0, 0))
+                    img.set_alpha(None)
                 else:
                     face = self.big_face(520)
                     face.set_alpha(alpha)
                     frame.blit(face, (W - 470, 90))
             else:
-                pos, sc, img = CLOWN_SPOTS[self.clown_spot]
+                pos, sc, img, _ = CLOWN_SPOTS[self.clown_spot]
                 if img in self.patches:
                     self.blit_patch(frame, img, alpha)
                 elif self.clown_spot == "closet" and "04_closet_open_eyes" in self.patches:
@@ -1213,10 +1224,20 @@ class Game:
     def draw_scare(self):
         self.screen.fill(VOID)
         k = 1 - self.scare_t
-        size = int(700 + 500 * k)
-        face = self.big_face(size)
         ox, oy = random.randint(-14, 14), random.randint(-14, 14)
-        self.screen.blit(face, (W // 2 - size // 2 + ox, H // 2 - size // 2 + oy))
+        if "K06_clown_close" in self.full:
+            z = 1.0 + 0.9 * min(1.0, k * 1.6)
+            fx, fy = CLOSE_FACE
+            img = pygame.transform.scale(self.full["K06_clown_close"], (int(W * z), int(H * z)))
+            x = W // 2 - fx * z + (fx - W // 2) * (1 - min(1.0, k * 1.6))
+            y = H // 2 - fy * z + (fy - H // 2) * (1 - min(1.0, k * 1.6))
+            x = max(W - img.get_width(), min(0, x))
+            y = max(H - img.get_height(), min(0, y))
+            self.screen.blit(img, (int(x) + ox, int(y) + oy))
+        else:
+            size = int(700 + 500 * k)
+            face = self.big_face(size)
+            self.screen.blit(face, (W // 2 - size // 2 + ox, H // 2 - size // 2 + oy))
         if int(self.t * 20) % 2 == 0:
             self.screen.fill((60, 0, 0), special_flags=pygame.BLEND_RGB_ADD)
         self.screen.blit(self.grain[int(self.t * 30) % 4], (0, 0))

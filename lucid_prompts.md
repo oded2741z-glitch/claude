@@ -17,10 +17,10 @@ Black and white photograph, heavy film grain, 1970s, realistic, cinematic horror
 ## THE ROOM (repeat this description in every room prompt)
 
 ```
-First-person view standing in the middle of a small old child's bedroom at night, looking at the back wall. On the left: a tall wooden wardrobe with two closed doors. Back wall, left side: a single wooden bed with a rumpled blanket and one pillow; next to it a small nightstand with a small lamp (off) and a digital alarm clock whose display is completely dark and blank. Back wall, center: a window with thin curtains, a streetlight glowing outside. Back wall, right side: a wooden door, and next to it an old round light switch on the wall. On the right wall: a tall standing mirror in a wooden frame, and a small desk with an open notebook with blank pages. Under the desk on the right: a deep dark shadow. A few wooden toy blocks on the floor in front of the bed.
+First-person view standing in the middle of a small old child's bedroom at night, looking at the back wall. On the left: a tall wooden wardrobe with two closed doors. Back wall, left side: a single wooden bed with a rumpled blanket and one pillow; next to it a small nightstand with a small lamp (off) and a digital alarm clock whose display is completely dark and blank. Back wall, center: a window with thin curtains, a streetlight glowing outside. Back wall, right side: a wooden door, and next to it an old round light switch on the wall. On the right wall: a tall standing mirror in a wooden frame, and a small empty wooden desk. Under the desk on the right: a deep dark shadow. A few wooden toy blocks on the floor in front of the bed.
 ```
 
-> The clock display and notebook pages are blank on purpose: the game draws the time and the text on top of them, so they can change.
+> The clock display is blank on purpose: the game draws the time on top of it, so it can change. The notebook appears only in the close-up (checks/notebook_close.jpg).
 
 ---
 

@@ -138,6 +138,8 @@ class Game:
         self.state = "title"
         self.scare_t = 0.0
         self.shake_t = 0.0
+        self.msg_t = 0.0
+        self.msgs = []
 
     def font(self, name, size):
         path = os.path.join(ASSETS, "fonts", name)

@@ -12,6 +12,11 @@ IMG_W, IMG_H = 2000, 1125
 SX, SY = W / IMG_W, H / IMG_H
 FPS = 60
 CEILING_TIME = 1.4
+VOICE_LOOK_TIME = 2.0
+VOICE_AWAY_TIME = 2.0
+VOICE_NEXT_TIME = 5.0
+MIC_THRESHOLD = 0.06
+VOICE_HOLD = 0.3
 ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lucid_assets")
 
 VOID = (5, 6, 5)
@@ -113,6 +118,11 @@ class Game:
         self.vignette = self.make_vignette()
         self.t = 0.0
         self.state = "title"
+        self.mode = "keys"
+        self.mic = None
+        self.mic_level = 0.0
+        self.voice_t = 0.0
+        self.mic_error = ""
         self.msg_t = 0.0
         self.msgs = []
 
@@ -230,9 +240,42 @@ class Game:
         s.set_alpha(150)
         return s
 
+    def open_mic(self):
+        if self.mic:
+            return True
+        try:
+            from pygame._sdl2 import audio as sdl_audio
+            names = sdl_audio.get_audio_device_names(True)
+            if not names:
+                return False
+
+            def callback(device, data):
+                a = np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768
+                if a.size:
+                    self.mic_level = float(np.sqrt(np.mean(a * a)))
+
+            self.mic = sdl_audio.AudioDevice(devicename=names[0], iscapture=True, frequency=16000,
+                                             audioformat=sdl_audio.AUDIO_S16, numchannels=1, chunksize=512,
+                                             allowed_changes=0, callback=callback)
+            self.mic.pause(0)
+            return True
+        except Exception:
+            self.mic = None
+            return False
+
+    def choose_mode(self, mode):
+        self.mic_error = ""
+        if mode == "voice" and not self.open_mic():
+            self.mic_error = "No microphone found - using the keyboard."
+            mode = "keys"
+        self.mode = mode
+        self.start()
+
     def start(self):
         self.play("ambient", 0.5, -1)
         self.new_round()
+        if self.mic_error:
+            self.msg(self.mic_error)
 
     def new_round(self):
         self.is_dream = random.random() < 0.5
@@ -245,6 +288,7 @@ class Game:
         self.notebook = list(NOTEBOOK_TEXT)
         self.msgs = []
         self.msg_t = 0.0
+        self.voice_t = 0.0
         self.state = "fade"
         self.fade_t = 0.0
 
@@ -267,16 +311,17 @@ class Game:
         if self.asked:
             return
         self.asked = True
-        self.play("am_i_dreaming", 1.0)
+        if self.mode == "keys":
+            self.play("am_i_dreaming", 1.0)
         self.msg("\"Am I dreaming?\"")
 
     def start_check(self, kind):
         if self.check:
             return
         if not self.asked:
-            self.msg("First ask yourself: \"Am I dreaming?\" (SPACE)")
+            self.msg("First ask yourself: \"Am I dreaming?\"" + (" (SPACE)" if self.mode == "keys" else " - out loud."))
             return
-        self.check = {"kind": kind, "phase": "look", "look": 1, "t": 0.0}
+        self.check = {"kind": kind, "phase": "look", "look": 1, "t": 0.0, "look_t": 0.0}
         if kind == "clock":
             self.check["first"] = self.time_text()
             self.msg("You look at the clock.")
@@ -294,7 +339,10 @@ class Game:
         if c and c["phase"] == "look" and c["look"] == 1:
             c["phase"] = "ceiling"
             c["t"] = 0.0
-            self.msg("You look up at the ceiling... and back down.")
+            if self.mode == "voice":
+                self.msg("Look away from the screen... and back.")
+            else:
+                self.msg("You look up at the ceiling... and back down.")
 
     def second_look(self):
         c = self.check
@@ -352,12 +400,30 @@ class Game:
         if self.state != "play":
             return
         c = self.check
+        voice = self.mode == "voice"
+        if voice and not self.asked:
+            if self.mic_level > MIC_THRESHOLD:
+                self.voice_t += dt
+                if self.voice_t >= VOICE_HOLD:
+                    self.ask()
+            else:
+                self.voice_t = max(0.0, self.voice_t - dt)
         if c and "after" in c:
             c["after"] += dt
+            if voice and c["after"] >= VOICE_NEXT_TIME:
+                self.new_round()
+                return
+        if c and c["phase"] == "look" and c["look"] == 1:
+            c["look_t"] += dt
+            if voice and c["look_t"] >= VOICE_LOOK_TIME:
+                self.look_away()
         if c and c["phase"] == "ceiling":
             c["t"] += dt
-            if c["t"] >= CEILING_TIME:
+            if c["t"] >= self.away_time():
                 self.second_look()
+
+    def away_time(self):
+        return VOICE_AWAY_TIME if self.mode == "voice" else CEILING_TIME
 
     def space(self):
         if self.result:
@@ -376,9 +442,16 @@ class Game:
         enter = k in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE)
         if self.state == "title":
             if enter:
-                self.start()
+                self.state = "mode"
             elif k == pygame.K_ESCAPE:
                 self.quit()
+        elif self.state == "mode":
+            if k in (pygame.K_1, pygame.K_KP1):
+                self.choose_mode("keys")
+            elif k in (pygame.K_2, pygame.K_KP2):
+                self.choose_mode("voice")
+            elif k == pygame.K_ESCAPE:
+                self.state = "title"
         elif self.state == "play":
             if k == pygame.K_SPACE:
                 self.space()
@@ -400,7 +473,12 @@ class Game:
         if button != 1:
             return
         if self.state == "title":
-            self.start()
+            self.state = "mode"
+            return
+        if self.state == "mode":
+            for mode, r in self.mode_rects():
+                if r.collidepoint(pos):
+                    self.choose_mode(mode)
             return
         if self.state != "play":
             return
@@ -420,7 +498,19 @@ class Game:
         if nm:
             self.start_check(nm)
 
+    def mode_rects(self):
+        a = pygame.Rect(0, 0, 440, 220)
+        b = a.copy()
+        a.center = (W // 2 - 240, H // 2 + 20)
+        b.center = (W // 2 + 240, H // 2 + 20)
+        return [("keys", a), ("voice", b)]
+
     def quit(self):
+        if self.mic:
+            try:
+                self.mic.pause(1)
+            except Exception:
+                pass
         pygame.quit()
         sys.exit()
 
@@ -476,13 +566,20 @@ class Game:
     def hint(self):
         if self.result:
             return None
+        voice = self.mode == "voice"
         if not self.asked:
+            if voice:
+                return "Ask out loud: \"Am I dreaming?\""
             return "Press SPACE and ask yourself: \"Am I dreaming?\""
         c = self.check
         if c is None:
             return "Choose a reality check: click the CLOCK, the NOTEBOOK, the LIGHT SWITCH - or press H for your hand."
         if c["phase"] == "ceiling":
+            return "Look away from the screen... and back." if voice else None
+        if c["look"] == 2:
             return None
+        if voice:
+            return "Remember what you see. In 2 seconds, look away from the screen - then look back."
         return "Remember what you see. Press SPACE to look away at the ceiling."
 
     def dim(self):
@@ -543,6 +640,15 @@ class Game:
         if h:
             self.boxed(h, self.f_ui, OKC, 40, OKC)
 
+        if self.mode == "voice":
+            x, y, w = W - 180, H - 42, 150
+            self.shadow_text("MIC", self.f_small, DIM, (x - 40, y - 6))
+            pygame.draw.rect(sc, BEZEL, (x, y, w, 8))
+            lv = min(1.0, self.mic_level / (MIC_THRESHOLD * 3))
+            pygame.draw.rect(sc, OKC if self.mic_level > MIC_THRESHOLD else DIM, (x, y, int(w * lv), 8))
+            tx = x + w // 3
+            pygame.draw.line(sc, PHOSPHOR, (tx, y - 3), (tx, y + 10), 1)
+
         if self.msgs:
             shown = self.msgs[-1][:int(self.msg_t * 60)]
             self.shadow_text(shown, self.f_ui, PHOSPHOR, (24, H - 112))
@@ -579,7 +685,10 @@ class Game:
             if self.result2 and self.check.get("after", 0) >= REVEAL_TIME:
                 self.boxed(self.result2, self.f_ui, PHOSPHOR, 175, BLOOD if self.is_dream else OKC)
             if int(self.t * 2) % 2 == 0:
-                self.center_text("SPACE or click: next round", self.f_small, DIM, H - 132)
+                if self.mode == "voice":
+                    self.center_text("Next round in a moment...  (or click)", self.f_small, DIM, H - 132)
+                else:
+                    self.center_text("SPACE or click: next round", self.f_small, DIM, H - 132)
 
     def draw_play(self):
         frame = self.draw_room()
@@ -587,7 +696,7 @@ class Game:
         self.screen.fill(VOID)
         oy = 0
         if c and c["phase"] == "ceiling":
-            p = math.sin(math.pi * min(1.0, c["t"] / CEILING_TIME))
+            p = math.sin(math.pi * min(1.0, c["t"] / self.away_time()))
             oy = int(p * H * 0.85)
             for y in range(0, oy, 6):
                 v = int(24 + 14 * y / max(1, oy))
@@ -646,9 +755,38 @@ class Game:
             self.center_text("CLICK TO BEGIN", self.f_med, PHOSPHOR, 500)
         self.center_text("F11 fullscreen    Esc quit", self.f_small, DIM, 580)
 
+    def draw_mode(self):
+        self.screen.blit(self.base_dark, (0, 0))
+        d = pygame.Surface((W, H))
+        d.fill(VOID)
+        d.set_alpha(170)
+        self.screen.blit(d, (0, 0))
+        self.screen.blit(self.grain[int(self.t * 30) % 4], (0, 0))
+        self.center_text("HOW DO YOU WANT TO PRACTICE?", self.f_big, PHOSPHOR, 120)
+        info = {
+            "keys": ("1   KEYBOARD", ["SPACE: ask \"Am I dreaming?\"", "SPACE again: look away", "at the ceiling, and back."]),
+            "voice": ("2   VOICE", ["Ask \"Am I dreaming?\" out loud.", "Then look away from the", "screen yourself, and back."]),
+        }
+        mpos = pygame.mouse.get_pos()
+        for mode, r in self.mode_rects():
+            hot = r.collidepoint(mpos)
+            box = pygame.Surface(r.size, pygame.SRCALPHA)
+            box.fill((*BEZEL, 235))
+            self.screen.blit(box, r.topleft)
+            pygame.draw.rect(self.screen, PHOSPHOR if hot else DIM, r, 2 if hot else 1)
+            title, lines = info[mode]
+            img = self.f_med.render(title, True, PHOSPHOR)
+            self.screen.blit(img, img.get_rect(center=(r.centerx, r.y + 45)))
+            for i, t in enumerate(lines):
+                img = self.f_ui.render(t, True, DIM)
+                self.screen.blit(img, img.get_rect(center=(r.centerx, r.y + 105 + i * 28)))
+        self.center_text("Press 1 or 2, or click.    Esc: back", self.f_small, DIM, H - 110)
+
     def draw(self):
         if self.state == "title":
             self.draw_title()
+        elif self.state == "mode":
+            self.draw_mode()
         elif self.state == "fade":
             self.draw_fade()
         else:

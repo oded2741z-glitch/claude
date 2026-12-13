@@ -1,3 +1,4 @@
+import glob
 import math
 import os
 import random
@@ -45,10 +46,33 @@ NOTEBOOK_TEXT = [
     "Call grandma on Sunday",
 ]
 
+ROOM_CHANGES = {
+    "D02_moon": "The moon fills the whole window.",
+    "D03_door_no_handle": "The door has no handle.",
+    "D04_extra_door": "There is a second door.",
+    "D05_mirror_wrong": "The mirror shows another room.",
+    "D06_upside_lamp": "The lamp is upside down.",
+    "D07_window_wall": "The window is gone.",
+    "D08_long_room": "The far wall moved away.",
+    "D09_floating_bed": "The bed is floating.",
+    "D10_wallpaper_eyes": "There are eyes in the wallpaper.",
+}
+NO_CLOCK = {"D08_long_room"}
+REVEAL_TIME = 1.5
+
 BUTTONS = [
     ("ask", "AM I DREAMING? [SPACE]"),
     ("hands", "LOOK AT HANDS [H]"),
 ]
+
+
+def blur(m, k):
+    g = (np.clip(m, 0, 1) * 255).astype(np.uint8)
+    s = pygame.surfarray.make_surface(np.dstack([g, g, g]))
+    w, h = s.get_size()
+    s = pygame.transform.smoothscale(s, (max(1, w // k), max(1, h // k)))
+    s = pygame.transform.smoothscale(s, (w, h))
+    return pygame.surfarray.array3d(s)[:, :, 0].astype(np.float32) / 255
 
 
 def garble(text):
@@ -136,25 +160,57 @@ class Game:
         if self.base_light is None:
             self.base_light = self.base_dark.copy()
             self.base_light.fill((70, 70, 70), special_flags=pygame.BLEND_RGB_ADD)
+        self.dark_arr = pygame.surfarray.array3d(self.base_dark).astype(np.int16)
+        self.light_arr = pygame.surfarray.array3d(self.base_light).astype(np.int16)
+        self.patches = {}
+        for f in sorted(glob.glob(os.path.join(ASSETS, "changes", "D*.jpg"))):
+            key = os.path.splitext(os.path.basename(f))[0]
+            if key not in ROOM_CHANGES:
+                continue
+            p = self.make_patch(pygame.transform.smoothscale(pygame.image.load(f).convert(), (W, H)))
+            if p:
+                self.patches[key] = p
         nb = self.asset("room/notebook_patch.png")
         if nb:
             s = pygame.image.load(nb).convert_alpha()
             s = pygame.transform.smoothscale(s, (round(s.get_width() * SX), round(s.get_height() * SY)))
-            dark_arr = pygame.surfarray.array3d(self.base_dark).astype(np.float32)
-            light_arr = pygame.surfarray.array3d(self.base_light).astype(np.float32)
-            x0, y0 = NOTEBOOK_AT
-            w, h = s.get_size()
-            alpha = pygame.surfarray.array_alpha(s).astype(np.float32) / 255
-            ring = alpha < 0.02
-            sel = ring if ring.sum() > 50 else np.ones_like(ring, dtype=bool)
-            k = (light_arr[x0:x0 + w, y0:y0 + h].mean(axis=2)[sel].mean() + 1) / (dark_arr[x0:x0 + w, y0:y0 + h].mean(axis=2)[sel].mean() + 1)
             rgb = pygame.surfarray.array3d(s).astype(np.float32)
-            light = s.copy()
-            pygame.surfarray.pixels3d(light)[:] = np.clip(rgb * k, 0, 255).astype(np.uint8)
-            self.base_dark.blit(s, NOTEBOOK_AT)
-            self.base_light.blit(light, NOTEBOOK_AT)
+            alpha = pygame.surfarray.array_alpha(s).astype(np.float32) / 255
+            self.patches["notebook"] = self.patch_pair(rgb, alpha, NOTEBOOK_AT)
+        self.cache_key = None
+        self.cache = None
         self.hand = {5: self.img("checks/hand5.jpg"), 6: self.img("checks/hand6.jpg")}
         self.cover = self.img("cover.jpg")
+
+    def make_patch(self, surf):
+        a = pygame.surfarray.array3d(surf).astype(np.int16)
+        d = np.abs(a - self.dark_arr).mean(axis=2)
+        m = (d > 22).astype(np.float32)
+        m = np.clip(blur(m, 8) * 2.5, 0, 1)
+        m = blur(m, 4)
+        mask = m > 0.03
+        if not mask.any():
+            return None
+        xs = np.where(mask.any(axis=1))[0]
+        ys = np.where(mask.any(axis=0))[0]
+        x0, x1, y0, y1 = xs[0], xs[-1] + 1, ys[0], ys[-1] + 1
+        return self.patch_pair(a[x0:x1, y0:y1].astype(np.float32), m[x0:x1, y0:y1], (x0, y0))
+
+    def patch_pair(self, rgb, alpha, pos):
+        x0, y0 = pos
+        w, h = rgb.shape[:2]
+        dark = self.dark_arr[x0:x0 + w, y0:y0 + h].mean(axis=2)
+        light = self.light_arr[x0:x0 + w, y0:y0 + h].mean(axis=2)
+        ring = alpha < 0.02
+        sel = ring if ring.sum() > 50 else np.ones_like(ring, dtype=bool)
+        k = (light[sel].mean() + 1) / (dark[sel].mean() + 1)
+        out = {}
+        for key, kk in (("dark", 1.0), ("light", k)):
+            s = pygame.Surface((w, h), pygame.SRCALPHA)
+            pygame.surfarray.pixels3d(s)[:] = np.clip(rgb * kk, 0, 255).astype(np.uint8)
+            pygame.surfarray.pixels_alpha(s)[:] = (np.clip(alpha, 0, 1) * 255).astype(np.uint8)
+            out[key] = s
+        return pygame.Rect(x0, y0, w, h), out
 
     def make_grain(self):
         frames = []
@@ -184,6 +240,7 @@ class Game:
         self.check = None
         self.result = None
         self.light_on = False
+        self.change = None
         self.minutes = random.randint(60, 299)
         self.notebook = list(NOTEBOOK_TEXT)
         self.msgs = []
@@ -243,7 +300,12 @@ class Game:
         c = self.check
         c["phase"] = "look"
         c["look"] = 2
+        c["after"] = 0.0
         kind = c["kind"]
+        if self.is_dream:
+            options = [k for k in ROOM_CHANGES if k in self.patches]
+            if options:
+                self.change = random.choice(options)
         if kind == "clock":
             if self.is_dream:
                 old = self.minutes
@@ -275,6 +337,7 @@ class Game:
                 self.msg("Click. The light turns off.")
                 detail = "The switch works."
         self.result = detail
+        self.result2 = ROOM_CHANGES[self.change] if self.change else ("The room is exactly the same." if not self.is_dream else "")
         if self.is_dream:
             self.play("im_dreaming", 1.0)
 
@@ -289,6 +352,8 @@ class Game:
         if self.state != "play":
             return
         c = self.check
+        if c and "after" in c:
+            c["after"] += dt
         if c and c["phase"] == "ceiling":
             c["t"] += dt
             if c["t"] >= CEILING_TIME:
@@ -359,8 +424,25 @@ class Game:
         pygame.quit()
         sys.exit()
 
+    def compose(self):
+        names = ([self.change] if self.change else []) + (["notebook"] if "notebook" in self.patches else [])
+        key = (self.light_on, tuple(names))
+        if key != self.cache_key:
+            base = (self.base_light if self.light_on else self.base_dark).copy()
+            mode = "light" if self.light_on else "dark"
+            for nm in names:
+                rect, surfs = self.patches[nm]
+                base.blit(surfs[mode], rect.topleft)
+            self.cache = base
+            self.cache_key = key
+        return self.cache.copy()
+
     def draw_room(self):
-        frame = (self.base_light if self.light_on else self.base_dark).copy()
+        frame = self.compose()
+        if self.change in NO_CLOCK:
+            frame.blit(self.vignette, (0, 0))
+            frame.blit(self.grain[int(self.t * 30) % 4], (0, 0))
+            return frame
         digits = self.f_tiny.render(self.time_text(), True, BLOOD)
         k = min((CLOCK_DISPLAY.w - 2) / digits.get_width(), (CLOCK_DISPLAY.h - 1) / digits.get_height())
         digits = pygame.transform.smoothscale(digits, (max(1, round(digits.get_width() * k)), max(1, round(digits.get_height() * k))))
@@ -494,6 +576,8 @@ class Game:
             else:
                 self.boxed("IT WAS REAL", self.f_big, OKC, 70, OKC)
             self.boxed(self.result, self.f_ui, PHOSPHOR, 135, DIM)
+            if self.result2 and self.check.get("after", 0) >= REVEAL_TIME:
+                self.boxed(self.result2, self.f_ui, PHOSPHOR, 175, BLOOD if self.is_dream else OKC)
             if int(self.t * 2) % 2 == 0:
                 self.center_text("SPACE or click: next round", self.f_small, DIM, H - 132)
 
@@ -511,13 +595,21 @@ class Game:
         self.screen.blit(frame, (0, oy))
         if c and c["phase"] == "ceiling":
             self.screen.blit(self.grain[int(self.t * 30) % 4], (0, 0))
-        if c and c["phase"] == "look":
-            if c["kind"] == "clock":
-                self.draw_clock(c["first"] if c["look"] == 1 else c["second"])
-            elif c["kind"] == "hand":
-                self.draw_hand(c["fingers"])
-            elif c["kind"] == "notebook":
-                self.draw_notebook()
+        if c and c["phase"] == "look" and c["kind"] != "switch":
+            after = c.get("after", 0.0)
+            if after < REVEAL_TIME + 0.4:
+                room = self.screen.copy()
+                if c["kind"] == "clock":
+                    self.draw_clock(c["first"] if c["look"] == 1 else c["second"])
+                elif c["kind"] == "hand":
+                    self.draw_hand(c["fingers"])
+                else:
+                    self.draw_notebook()
+                if after > REVEAL_TIME:
+                    close = self.screen.copy()
+                    close.set_alpha(int(255 * (1 - (after - REVEAL_TIME) / 0.4)))
+                    self.screen.blit(room, (0, 0))
+                    self.screen.blit(close, (0, 0))
         self.draw_hud()
 
     def draw_fade(self):

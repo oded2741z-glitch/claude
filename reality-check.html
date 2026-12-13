@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Ccircle cx='16' cy='16' r='7' fill='none' stroke='white' stroke-width='3'/%3E%3C/svg%3E">
+<link rel="shortcut icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232563eb'/%3E%3Ccircle cx='16' cy='16' r='7' fill='none' stroke='white' stroke-width='3'/%3E%3C/svg%3E">
+<meta name="theme-color" content="#f9fafb">
+<title>Reality Check Trainer</title>
+<meta name="claude:search" content="A lucid dreaming training tool that reminds you at random times during the day to do a reality check and ask yourself whether you are dreaming. You choose how many reminders per day, the active hours, and whether each reminder plays a sound and vibrates or only shows a message on screen. It counts the checks done today. Light, minimal, phone-friendly layout.">
+<meta name="description" content="Random daily reminders to perform reality checks for lucid dream training.">
+<meta property="og:title" content="Reality Check Trainer">
+<meta property="og:description" content="Random daily reminders to perform reality checks for lucid dream training.">
+<meta property="og:type" content="website">
+<style>
+:root {
+  --primary-accent: #2563eb;
+  --primary-hover:  #1d4ed8;
+  --bg-light:       #f9fafb;
+  --text-dark:      #111827;
+  --text-gray:      #64748b;
+  --border-color:   #e2e8f0;
+}
+* { margin:0; padding:0; box-sizing:border-box; font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+body { background:var(--bg-light); color:var(--text-dark); min-height:100vh; display:flex; flex-direction:column; overflow-x:hidden; }
+header { padding:1.5rem 6%; background:#ffffff; border-bottom:1px solid var(--border-color); }
+.logo-text { font-weight:800; font-size:1.5rem; letter-spacing:-0.5px; color:var(--text-dark); text-decoration:none; }
+.logo-accent { color:var(--primary-accent); }
+.work-wrap { max-width:760px; margin:3rem auto; padding:0 6%; width:100%; display:flex; flex-direction:column; gap:1.5rem; }
+h1 { font-size:2.2rem; letter-spacing:-1px; color:var(--text-dark); line-height:1.1; }
+.sub { font-size:1.05rem; color:var(--text-gray); line-height:1.6; margin-top:0.5rem; }
+.panel { background:#ffffff; border:1px solid var(--border-color); border-radius:12px; padding:2rem; display:flex; flex-direction:column; gap:1.25rem; box-shadow:0 4px 12px rgba(0,0,0,0.04); }
+.section-label { font-size:0.75rem; font-weight:700; letter-spacing:2px; text-transform:uppercase; color:var(--text-gray); }
+.stats { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:1rem; }
+.stat b { display:block; font-size:2rem; font-weight:800; letter-spacing:-1px; }
+.stat span { font-size:0.85rem; font-weight:700; color:var(--text-gray); }
+.status { display:flex; align-items:center; gap:8px; font-size:0.95rem; font-weight:600; color:var(--text-gray); }
+.dot { width:8px; height:8px; background:var(--border-color); border-radius:50%; }
+.status.on .dot { background:#10b981; }
+.row { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:1rem; }
+label { display:flex; flex-direction:column; gap:0.4rem; font-size:0.85rem; font-weight:700; color:var(--text-gray); }
+input, select { background:#ffffff; border:1px solid var(--border-color); color:var(--text-dark); border-radius:8px; padding:0.6rem 0.8rem; font-size:16px; min-height:44px; width:100%; }
+input:focus, select:focus, button:focus-visible { outline:2px solid var(--primary-accent); outline-offset:2px; }
+.btns { display:flex; gap:0.75rem; flex-wrap:wrap; }
+.btn-primary { background:var(--primary-accent); color:#fff; border:none; border-radius:8px; padding:0.85rem 1.5rem; font-weight:700; font-size:1rem; cursor:pointer; min-height:44px; transition:background 0.2s; }
+.btn-primary:hover { background:var(--primary-hover); }
+.btn-secondary { background:#ffffff; color:var(--text-dark); border:1px solid var(--border-color); border-radius:8px; padding:0.85rem 1.5rem; font-weight:700; font-size:1rem; cursor:pointer; min-height:44px; }
+.btn-secondary:hover { border-color:var(--primary-accent); }
+.note { font-size:0.9rem; color:var(--text-gray); line-height:1.5; }
+.times { display:flex; flex-wrap:wrap; gap:0.5rem; }
+.tag { font-size:0.8rem; font-weight:700; color:var(--primary-accent); background:#eff6ff; border:1px solid #bfdbfe; padding:0.2rem 0.6rem; border-radius:4px; }
+.tag.done { color:var(--text-gray); background:var(--bg-light); border-color:var(--border-color); text-decoration:line-through; }
+.overlay { position:fixed; inset:0; background:rgba(17,24,39,0.55); display:none; align-items:center; justify-content:center; padding:1.5rem; z-index:2000; }
+.overlay.show { display:flex; }
+.modal { background:#ffffff; border-radius:16px; padding:2rem; max-width:440px; width:100%; display:flex; flex-direction:column; gap:1rem; box-shadow:0 12px 32px rgba(0,0,0,0.2); }
+.modal h2 { font-size:1.8rem; letter-spacing:-1px; }
+.modal .check { font-size:1.15rem; line-height:1.6; color:var(--text-dark); font-weight:600; }
+.site-footer { padding:2rem 6%; border-top:1px solid var(--border-color); text-align:center; color:var(--text-gray); font-size:0.9rem; margin-top:auto; }
+.acc-btn { position:fixed; bottom:30px; left:30px; width:50px; height:50px; border-radius:50%; background:var(--primary-accent); display:flex; align-items:center; justify-content:center; cursor:pointer; border:none; box-shadow:0 4px 12px rgba(0,0,0,0.15); z-index:1000; }
+.acc-menu { position:fixed; bottom:90px; left:30px; width:260px; display:none; flex-direction:column; gap:0.8rem; padding:1.5rem; background:white; border:1px solid var(--border-color); border-radius:12px; box-shadow:0 10px 30px rgba(0,0,0,0.2); z-index:1000; }
+.acc-toggle { width:100%; padding:0.6rem; border:1px solid var(--border-color); border-radius:6px; background:white; font-weight:700; text-align:left; cursor:pointer; }
+.acc-toggle:hover { border-color:var(--primary-accent); }
+body.acc-high-contrast { background:#000; color:#fff; }
+body.acc-high-contrast * { background:#000 !important; color:#fff !important; border-color:#fff !important; }
+body.acc-large-text * { font-size:120% !important; }
+body.acc-highlight-links a { background:yellow !important; color:black !important; padding:2px !important; }
+@media (max-width:600px) {
+  .work-wrap { margin:1.5rem auto 6rem; }
+  h1 { font-size:1.8rem; }
+  .panel { padding:1.5rem; }
+  .row { grid-template-columns:1fr; }
+  .stat b { font-size:1.6rem; }
+}
+</style>
+</head>
+<body>
+<header><a href="#" class="logo-text">Lucid<span class="logo-accent">Trainer</span></a></header>
+
+<div class="work-wrap">
+  <div>
+    <h1>Reality Check Trainer</h1>
+    <p class="sub">Random reminders during the day to stop and ask: am I dreaming?</p>
+  </div>
+
+  <div class="panel">
+    <div class="status" id="status"><span class="dot"></span><span id="statusText">Stopped</span></div>
+    <div class="stats">
+      <div class="stat"><b id="doneCount">0</b><span>Done today</span></div>
+      <div class="stat"><b id="leftCount">0</b><span>Left today</span></div>
+      <div class="stat"><b id="nextTime">--:--</b><span>Next reminder</span></div>
+    </div>
+    <div class="times" id="times"></div>
+    <div class="btns">
+      <button class="btn-primary" id="toggleBtn">Start</button>
+      <button class="btn-secondary" id="testBtn">Test reminder</button>
+    </div>
+    <p class="note">Keep this page open. Reminders work only while the page is open in the browser, even in the background.</p>
+  </div>
+
+  <div class="panel">
+    <div class="section-label">Settings</div>
+    <div class="row">
+      <label>Reminders per day<input type="number" id="perDay" min="1" max="50" value="10"></label>
+      <label>Start time<input type="time" id="startTime" value="08:00"></label>
+      <label>End time<input type="time" id="endTime" value="22:00"></label>
+    </div>
+    <label>Alert type
+      <select id="alertType">
+        <option value="sound">Sound and vibration</option>
+        <option value="silent">On-screen message only</option>
+      </select>
+    </label>
+    <p class="note">Changing settings while running creates a new schedule for the rest of today. Vibration works on Android phones only.</p>
+  </div>
+</div>
+
+<div class="overlay" id="overlay" role="dialog" aria-modal="true" aria-labelledby="mTitle">
+  <div class="modal">
+    <div class="section-label">Reality check</div>
+    <h2 id="mTitle">Are you dreaming?</h2>
+    <p class="check" id="mCheck"></p>
+    <p class="note">Do it slowly and honestly. Look around and notice anything strange.</p>
+    <div class="btns">
+      <button class="btn-primary" id="doneBtn">Done</button>
+      <button class="btn-secondary" id="skipBtn">Skip</button>
+    </div>
+  </div>
+</div>
+
+<footer class="site-footer">© 2026 LucidTrainer. All rights reserved.</footer>
+
+<button class="acc-btn" onclick="document.getElementById('acc-menu').style.display=(document.getElementById('acc-menu').style.display==='flex'?'none':'flex')">
+  <svg viewBox="0 0 24 24" fill="white" width="24"><path d="M12 2c1.1 0 2 .9 2 2s-.9 2-2 2-2-.9-2-2 .9-2 2-2zm9 7h-6v13h-2v-6h-2v6H9V9H3V7h18v2z"/></svg>
+</button>
+<div class="acc-menu" id="acc-menu">
+  <h4 style="margin-bottom:0.5rem;">Accessibility Options</h4>
+  <button class="acc-toggle" onclick="document.body.classList.toggle('acc-high-contrast')">High Contrast Mode</button>
+  <button class="acc-toggle" onclick="document.body.classList.toggle('acc-large-text')">Increase Font Size</button>
+  <button class="acc-toggle" onclick="document.body.classList.toggle('acc-highlight-links')">Highlight Links</button>
+  <button class="acc-toggle" onclick="location.reload()" style="color:red;border-color:red;margin-top:10px;">Reset All</button>
+</div>
+
+<script>
+{
+const CHECKS = [
+  "Look at your hands. Count your fingers twice.",
+  "Pinch your nose closed and try to breathe through it.",
+  "Read a line of text, look away, then read it again. Did it change?",
+  "Look at a clock, look away, then look again. Is the time stable?",
+  "Push a finger against your palm. Does it pass through?",
+  "Try to remember how you got here and what you did an hour ago.",
+  "Flip a light switch. Does the light respond normally?",
+  "Look at your reflection. Does it look normal?",
+  "Jump lightly. Do you come down normally, or float?"
+];
+const $ = id => document.getElementById(id);
+const KEY = "rc-trainer";
+let state = { running:false, day:"", times:[], fired:[], done:{}, settings:{ perDay:10, start:"08:00", end:"22:00", alert:"sound" } };
+let audioCtx = null;
+let lastCheck = -1;
+
+function load() {
+  try { const s = JSON.parse(localStorage.getItem(KEY)); if (s) state = Object.assign(state, s); } catch (e) {}
+}
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
+}
+function today() {
+  const d = new Date();
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+}
+function toMin(t) { const [h, m] = t.split(":").map(Number); return h * 60 + m; }
+function nowMin() { const d = new Date(); return d.getHours() * 60 + d.getMinutes() + d.getSeconds() / 60; }
+function fmt(m) { m = Math.floor(m); return String(Math.floor(m / 60)).padStart(2, "0") + ":" + String(m % 60).padStart(2, "0"); }
+
+function schedule() {
+  const s = state.settings;
+  const a = toMin(s.start), b = toMin(s.end);
+  const n = Math.max(1, Math.min(50, s.perDay | 0));
+  const times = [];
+  if (b > a) {
+    const slot = (b - a) / n;
+    for (let i = 0; i < n; i++) times.push(Math.floor(a + slot * i + Math.random() * slot));
+  }
+  const now = nowMin();
+  state.times = times.filter(t => t > now);
+  state.fired = [];
+  state.day = today();
+}
+
+function render() {
+  const d = today();
+  const done = state.done[d] || 0;
+  $("doneCount").textContent = done;
+  const pending = state.running ? state.times.filter(t => !state.fired.includes(t)) : [];
+  $("leftCount").textContent = pending.length;
+  $("nextTime").textContent = pending.length ? fmt(pending[0]) : "--:--";
+  $("status").classList.toggle("on", state.running);
+  $("statusText").textContent = state.running ? "Running" : "Stopped";
+  $("toggleBtn").textContent = state.running ? "Stop" : "Start";
+  $("times").innerHTML = state.running ? state.times.map(t => '<span class="tag' + (state.fired.includes(t) ? " done" : "") + '">' + fmt(t) + "</span>").join("") : "";
+}
+
+function unlockAudio() {
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === "suspended") audioCtx.resume();
+  } catch (e) {}
+}
+function beep() {
+  if (!audioCtx) return;
+  try {
+    const t0 = audioCtx.currentTime;
+    [0, 0.35, 0.7].forEach(off => {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = "sine"; o.frequency.value = 660;
+      g.gain.setValueAtTime(0.0001, t0 + off);
+      g.gain.exponentialRampToValueAtTime(0.4, t0 + off + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + off + 0.28);
+      o.connect(g); g.connect(audioCtx.destination);
+      o.start(t0 + off); o.stop(t0 + off + 0.3);
+    });
+  } catch (e) {}
+}
+
+function remind() {
+  let i;
+  do { i = Math.floor(Math.random() * CHECKS.length); } while (CHECKS.length > 1 && i === lastCheck);
+  lastCheck = i;
+  $("mCheck").textContent = CHECKS[i];
+  $("overlay").classList.add("show");
+  if (state.settings.alert === "sound") {
+    beep();
+    try { if (navigator.vibrate) navigator.vibrate([400, 200, 400, 200, 400]); } catch (e) {}
+  }
+  $("doneBtn").focus();
+}
+function closeModal() { $("overlay").classList.remove("show"); }
+
+function tick() {
+  if (!state.running) return;
+  if (state.day !== today()) { schedule(); save(); }
+  const now = nowMin();
+  const due = state.times.filter(t => t <= now && !state.fired.includes(t));
+  if (due.length) {
+    state.fired.push(...due);
+    save();
+    remind();
+  }
+  render();
+}
+
+function readSettings() {
+  state.settings = {
+    perDay: Math.max(1, Math.min(50, parseInt($("perDay").value, 10) || 1)),
+    start: $("startTime").value || "08:00",
+    end: $("endTime").value || "22:00",
+    alert: $("alertType").value
+  };
+  if (state.running) schedule();
+  save();
+  render();
+}
+
+load();
+$("perDay").value = state.settings.perDay;
+$("startTime").value = state.settings.start;
+$("endTime").value = state.settings.end;
+$("alertType").value = state.settings.alert;
+if (state.running && state.day !== today()) schedule();
+
+$("toggleBtn").addEventListener("click", () => {
+  unlockAudio();
+  state.running = !state.running;
+  if (state.running) schedule();
+  save();
+  render();
+});
+$("testBtn").addEventListener("click", () => { unlockAudio(); remind(); });
+$("doneBtn").addEventListener("click", () => {
+  const d = today();
+  state.done[d] = (state.done[d] || 0) + 1;
+  save();
+  closeModal();
+  render();
+});
+$("skipBtn").addEventListener("click", closeModal);
+["perDay", "startTime", "endTime", "alertType"].forEach(id => $(id).addEventListener("change", readSettings));
+document.addEventListener("click", unlockAudio, { once:true });
+document.addEventListener("visibilitychange", tick);
+
+render();
+tick();
+setInterval(tick, 15000);
+}
+</script>
+</body>
+</html>

@@ -348,9 +348,9 @@ class Game:
             c["phase"] = "ceiling"
             c["t"] = 0.0
             if self.mode == "voice":
-                self.msg("Look away from the screen... and back.")
+                self.msg("Look to the right, away from the screen... and back.")
             else:
-                self.msg("You look up at the ceiling... and back down.")
+                self.msg("You look to the right... and back.")
 
     def second_look(self):
         c = self.check
@@ -584,12 +584,12 @@ class Game:
         if c is None:
             return "Choose a reality check: click the CLOCK, the NOTEBOOK, the LIGHT SWITCH - or press H for your hand."
         if c["phase"] == "ceiling":
-            return "Look away from the screen... and back." if voice else None
+            return "Look to the right, away from the screen... and back." if voice else None
         if c["look"] == 2:
             return None
         if voice:
-            return "Remember what you see. In 2 seconds, look away from the screen - then look back."
-        return "Remember what you see. Press SPACE to look away at the ceiling."
+            return "Remember what you see. In 2 seconds, look to the right, away from the screen - then look back."
+        return "Remember what you see. Press SPACE to look away to the right."
 
     def dim(self):
         d = pygame.Surface((W, H), pygame.SRCALPHA)
@@ -773,14 +773,14 @@ class Game:
         frame = self.draw_room()
         c = self.check
         self.screen.fill(VOID)
-        oy = 0
+        ox = 0
         if c and c["phase"] == "ceiling":
             p = math.sin(math.pi * min(1.0, c["t"] / self.away_time()))
-            oy = int(p * H * 0.85)
-            for y in range(0, oy, 6):
-                v = int(24 + 14 * y / max(1, oy))
-                pygame.draw.rect(self.screen, (v, v, v - 2), (0, y, W, 6))
-        self.screen.blit(frame, (0, oy))
+            ox = int(p * W * 0.85)
+            for x in range(W - ox, W, 6):
+                v = int(36 - 16 * (x - (W - ox)) / max(1, ox))
+                pygame.draw.rect(self.screen, (v, v, max(0, v - 2)), (x, 0, 6, H))
+        self.screen.blit(frame, (-ox, 0))
         if c and c["phase"] == "ceiling":
             self.screen.blit(self.grain[int(self.t * 30) % 4], (0, 0))
         if c and c["phase"] == "look" and c["kind"] != "switch":
@@ -843,8 +843,8 @@ class Game:
         self.screen.blit(self.grain[int(self.t * 30) % 4], (0, 0))
         self.center_text("HOW DO YOU WANT TO PRACTICE?", self.f_big, PHOSPHOR, 120)
         info = {
-            "keys": ("1   KEYBOARD", ["SPACE: ask \"Am I dreaming?\"", "SPACE again: look away", "at the ceiling, and back."]),
-            "voice": ("2   VOICE", ["Ask \"Am I dreaming?\" out loud.", "Then look away from the", "screen yourself, and back."]),
+            "keys": ("1   KEYBOARD", ["SPACE: ask \"Am I dreaming?\"", "SPACE again: look away", "to the right, and back."]),
+            "voice": ("2   VOICE", ["Ask \"Am I dreaming?\" out loud.", "Then look to the right, away", "from the screen, and back."]),
         }
         mpos = pygame.mouse.get_pos()
         for mode, r in self.mode_rects():

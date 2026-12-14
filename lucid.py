@@ -63,6 +63,23 @@ ROOM_CHANGES = {
     "D10_wallpaper_eyes": "There are eyes in the wallpaper.",
 }
 NO_CLOCK = {"D08_long_room"}
+CLOWN_SPOTS = {
+    "closet": "K01_clown_closet",
+    "bed": "K02_clown_under_bed",
+    "mirror": "K03_clown_mirror",
+    "desk": "K04_clown_corner",
+    "door": "K05_clown_door",
+}
+CLOWN_TEXT = {
+    "closet": "The wardrobe door creaks open by itself.",
+    "bed": "Something slides out from under the bed.",
+    "mirror": "Your reflection is smiling. You are not.",
+    "desk": "Something is crouching in the dark under the desk.",
+    "door": "The door opens slowly. Someone leans in from the hallway.",
+}
+CLOWN_DELAY = 6.0
+CLOWN_ATTACK = 3.0
+CLOSE_FACE = P(1520, 250)
 REVEAL_TIME = 1.5
 
 ICONS = [("ask", "SPACE"), ("hands", "H")]
@@ -143,7 +160,7 @@ class Game:
         self.snd = {}
         try:
             pygame.mixer.init()
-            for name in ("ambient.wav", "am_i_dreaming.wav", "im_dreaming.wav"):
+            for name in ("ambient.wav", "am_i_dreaming.wav", "im_dreaming.wav", "scream.mp3"):
                 path = self.asset(os.path.join("audio", name))
                 if path:
                     self.snd[name.split(".")[0]] = pygame.mixer.Sound(path)
@@ -179,6 +196,13 @@ class Game:
             p = self.make_patch(pygame.transform.smoothscale(pygame.image.load(f).convert(), (W, H)))
             if p:
                 self.patches[key] = p
+        for key in CLOWN_SPOTS.values():
+            path = self.asset(f"changes/{key}.jpg")
+            if path:
+                p = self.make_patch(pygame.transform.smoothscale(pygame.image.load(path).convert(), (W, H)))
+                if p:
+                    self.patches[key] = p
+        self.clown_close = self.img("changes/K06_clown_close.jpg")
         nb = self.asset("room/notebook_patch.png")
         if nb:
             s = pygame.image.load(nb).convert_alpha()
@@ -289,6 +313,11 @@ class Game:
         self.asked = False
         self.check = None
         self.result = None
+        self.result2 = ""
+        self.result_t = 0.0
+        self.wake_t = 0.0
+        self.clown_spot = None
+        self.clown_t = 0.0
         self.light_on = False
         self.change = None
         self.minutes = random.randint(60, 299)
@@ -353,10 +382,11 @@ class Game:
                 self.msg("You look to the right... and back.")
 
     def second_look(self):
+        self.clown_spot = None
         c = self.check
         c["phase"] = "look"
         c["look"] = 2
-        c["after"] = 0.0
+        self.result_t = 0.0
         kind = c["kind"]
         if self.is_dream:
             options = [k for k in ROOM_CHANGES if k in self.patches]
@@ -406,10 +436,33 @@ class Game:
             if self.fade_t >= 1.6:
                 self.state = "play"
             return
+        if self.state == "scare":
+            self.scare_t -= dt
+            if self.scare_t <= 0:
+                self.state = "play"
+            return
         if self.state != "play":
             return
         c = self.check
         voice = self.mode == "voice"
+        if self.result:
+            self.result_t += dt
+            if voice and self.result_t >= VOICE_NEXT_TIME:
+                self.new_round()
+            return
+        if self.is_dream and not self.asked:
+            self.wake_t += dt
+            if self.clown_spot is None and self.wake_t >= CLOWN_DELAY:
+                spots = [k for k, v in CLOWN_SPOTS.items() if v in self.patches]
+                if spots:
+                    self.clown_spot = random.choice(spots)
+                    self.clown_t = 0.0
+                    self.msg(CLOWN_TEXT[self.clown_spot])
+            elif self.clown_spot is not None:
+                self.clown_t += dt
+                if self.clown_t >= CLOWN_ATTACK:
+                    self.clown_attack()
+                    return
         if voice and not self.asked:
             if self.mic_level > MIC_THRESHOLD:
                 self.voice_t += dt
@@ -417,11 +470,6 @@ class Game:
                     self.ask()
             else:
                 self.voice_t = max(0.0, self.voice_t - dt)
-        if c and "after" in c:
-            c["after"] += dt
-            if voice and c["after"] >= VOICE_NEXT_TIME:
-                self.new_round()
-                return
         if c and c["phase"] == "look" and c["look"] == 1:
             c["look_t"] += dt
             if voice and c["look_t"] >= VOICE_LOOK_TIME:
@@ -430,6 +478,16 @@ class Game:
             c["t"] += dt
             if c["t"] >= self.away_time():
                 self.second_look()
+
+    def clown_attack(self):
+        self.clown_spot = None
+        self.check = None
+        self.state = "scare"
+        self.scare_t = 1.0
+        self.play("scream", 0.8)
+        self.result = "The clown got you."
+        self.result2 = "Next time, ask \"Am I dreaming?\" right away."
+        self.result_t = 0.0
 
     def away_time(self):
         return VOICE_AWAY_TIME if self.mode == "voice" else CEILING_TIME
@@ -538,6 +596,9 @@ class Game:
 
     def draw_room(self):
         frame = self.compose()
+        if self.clown_spot:
+            rect, surfs = self.patches[CLOWN_SPOTS[self.clown_spot]]
+            frame.blit(surfs["light" if self.light_on else "dark"], rect.topleft)
         if self.change in NO_CLOCK:
             frame.blit(self.vignette, (0, 0))
             frame.blit(self.grain[int(self.t * 30) % 4], (0, 0))
@@ -575,6 +636,8 @@ class Game:
     def hint(self):
         if self.result:
             return None
+        if self.clown_spot and not self.asked:
+            return "Quick! Ask yourself: \"Am I dreaming?\""
         voice = self.mode == "voice"
         if not self.asked:
             if voice:
@@ -706,7 +769,7 @@ class Game:
             else:
                 self.boxed("IT WAS REAL", self.f_big, OKC, 70, OKC)
             self.boxed(self.result, self.f_ui, PHOSPHOR, 135, DIM)
-            if self.result2 and self.check.get("after", 0) >= REVEAL_TIME:
+            if self.result2 and (self.check is None or self.result_t >= REVEAL_TIME):
                 self.boxed(self.result2, self.f_ui, PHOSPHOR, 175, BLOOD if self.is_dream else OKC)
             if int(self.t * 2) % 2 == 0:
                 if self.mode == "voice":
@@ -784,7 +847,7 @@ class Game:
         if c and c["phase"] == "ceiling":
             self.screen.blit(self.grain[int(self.t * 30) % 4], (0, 0))
         if c and c["phase"] == "look" and c["kind"] != "switch":
-            after = c.get("after", 0.0)
+            after = self.result_t if self.result else 0.0
             if after < REVEAL_TIME + 0.4:
                 room = self.screen.copy()
                 if c["kind"] == "clock":
@@ -861,6 +924,23 @@ class Game:
                 self.screen.blit(img, img.get_rect(center=(r.centerx, r.y + 105 + i * 28)))
         self.center_text("Press 1 or 2, or click.    Esc: back", self.f_small, DIM, H - 110)
 
+    def draw_scare(self):
+        self.screen.fill(VOID)
+        k = min(1.0, (1 - self.scare_t) * 1.6)
+        ox, oy = random.randint(-14, 14), random.randint(-14, 14)
+        if self.clown_close:
+            z = 1.0 + 0.9 * k
+            fx, fy = CLOSE_FACE
+            img = pygame.transform.scale(self.clown_close, (int(W * z), int(H * z)))
+            x = W // 2 - fx * z + (fx - W // 2) * (1 - k)
+            y = H // 2 - fy * z + (fy - H // 2) * (1 - k)
+            x = max(W - img.get_width(), min(0, x))
+            y = max(H - img.get_height(), min(0, y))
+            self.screen.blit(img, (int(x) + ox, int(y) + oy))
+        if int(self.t * 20) % 2 == 0:
+            self.screen.fill((60, 0, 0), special_flags=pygame.BLEND_RGB_ADD)
+        self.screen.blit(self.grain[int(self.t * 30) % 4], (0, 0))
+
     def draw(self):
         if self.state == "title":
             self.draw_title()
@@ -868,6 +948,8 @@ class Game:
             self.draw_mode()
         elif self.state == "fade":
             self.draw_fade()
+        elif self.state == "scare":
+            self.draw_scare()
         else:
             self.draw_play()
 

@@ -65,10 +65,8 @@ ROOM_CHANGES = {
 NO_CLOCK = {"D08_long_room"}
 REVEAL_TIME = 1.5
 
-BUTTONS = [
-    ("ask", "AM I DREAMING? [SPACE]"),
-    ("hands", "LOOK AT HANDS [H]"),
-]
+ICONS = [("ask", "SPACE"), ("hands", "H")]
+PROFILE_TIME = 2.0
 
 
 def blur(m, k):
@@ -122,6 +120,7 @@ class Game:
         self.mic = None
         self.mic_level = 0.0
         self.voice_t = 0.0
+        self.profile_t = 0.0
         self.mic_error = ""
         self.msg_t = 0.0
         self.msgs = []
@@ -311,6 +310,7 @@ class Game:
         if self.asked:
             return
         self.asked = True
+        self.profile_t = PROFILE_TIME
         if self.mode == "keys":
             self.play("am_i_dreaming", 1.0)
         self.msg("\"Am I dreaming?\"")
@@ -392,6 +392,7 @@ class Game:
     def update(self, dt):
         self.t += dt
         self.msg_t += dt
+        self.profile_t = max(0.0, self.profile_t - dt)
         if self.state == "fade":
             self.fade_t += dt
             if self.fade_t >= 1.6:
@@ -464,9 +465,9 @@ class Game:
     def button_rects(self):
         out = []
         x = 24
-        for bid, label in BUTTONS:
-            out.append((bid, label, pygame.Rect(x, H - 50, 230, 34)))
-            x += 242
+        for bid, label in ICONS:
+            out.append((bid, label, pygame.Rect(x, H - 96, 72, 72)))
+            x += 84
         return out
 
     def mouse_down(self, pos, button):
@@ -651,20 +652,29 @@ class Game:
 
         if self.msgs:
             shown = self.msgs[-1][:int(self.msg_t * 60)]
-            self.shadow_text(shown, self.f_ui, PHOSPHOR, (24, H - 112))
+            self.shadow_text(shown, self.f_ui, PHOSPHOR, (200, H - 80))
             if len(self.msgs) > 1:
-                self.shadow_text(self.msgs[-2], self.f_small, DIM, (24, H - 84))
+                self.shadow_text(self.msgs[-2], self.f_small, DIM, (200, H - 52))
 
         mpos = pygame.mouse.get_pos()
         for bid, label, r in self.button_rects():
             off = self.result is not None or (bid == "ask" and self.asked) or (bid == "hands" and (not self.asked or self.check))
             hot = r.collidepoint(mpos) and not off
             box = pygame.Surface(r.size, pygame.SRCALPHA)
-            box.fill((*PHOSPHOR, 230) if hot else (*BEZEL, 200))
+            box.fill((*PHOSPHOR, 60) if hot else (*BEZEL, 200))
             sc.blit(box, r.topleft)
-            pygame.draw.rect(sc, DIM if off else PHOSPHOR, r, 1)
-            img = self.f_small.render(label, True, VOID if hot else (DIM if off else PHOSPHOR))
-            sc.blit(img, img.get_rect(center=r.center))
+            color = DIM if off else PHOSPHOR
+            pygame.draw.rect(sc, color, r, 2 if hot else 1)
+            inner = r.inflate(-14, -18).move(0, -5)
+            if bid == "ask":
+                if self.profile_t > 0:
+                    self.draw_face_profile(inner, OKC)
+                else:
+                    self.draw_face_front(inner, color)
+            else:
+                self.draw_hand_icon(inner, color)
+            img = self.f_tiny.render(label, True, color)
+            sc.blit(img, img.get_rect(midbottom=(r.centerx, r.bottom - 2)))
 
         if not self.check and not self.result and mpos[1] < H - 60:
             hover = self.object_at(mpos)
@@ -689,6 +699,49 @@ class Game:
                     self.center_text("Next round in a moment...  (or click)", self.f_small, DIM, H - 132)
                 else:
                     self.center_text("SPACE or click: next round", self.f_small, DIM, H - 132)
+
+    def draw_face_front(self, r, color):
+        sc = self.screen
+        cx, cy = r.center
+        rx, ry = r.w * 0.32, r.h * 0.44
+        pygame.draw.ellipse(sc, color, (cx - rx, cy - ry, rx * 2, ry * 2), 2)
+        pygame.draw.ellipse(sc, color, (cx - rx - 5, cy - 5, 6, 12), 2)
+        pygame.draw.ellipse(sc, color, (cx + rx - 1, cy - 5, 6, 12), 2)
+        pygame.draw.circle(sc, color, (int(cx - rx * 0.4), int(cy - ry * 0.15)), 2)
+        pygame.draw.circle(sc, color, (int(cx + rx * 0.4), int(cy - ry * 0.15)), 2)
+        pygame.draw.line(sc, color, (cx, cy - ry * 0.05), (cx - 2, cy + ry * 0.25), 2)
+        pygame.draw.line(sc, color, (cx - rx * 0.35, cy + ry * 0.5), (cx + rx * 0.35, cy + ry * 0.5), 2)
+
+    def draw_face_profile(self, r, color):
+        sc = self.screen
+        cx, cy = r.center
+        rx, ry = r.w * 0.30, r.h * 0.44
+        top = cy - ry
+        pts = [
+            (cx - rx * 0.2, top), (cx + rx * 0.6, top + ry * 0.2), (cx + rx * 0.9, top + ry * 0.7),
+            (cx + rx * 1.35, top + ry * 1.05), (cx + rx * 0.95, top + ry * 1.2), (cx + rx * 1.0, top + ry * 1.45),
+            (cx + rx * 0.85, top + ry * 1.6), (cx + rx * 0.7, top + ry * 1.95), (cx - rx * 0.3, top + ry * 2.0),
+            (cx - rx * 0.9, top + ry * 1.5), (cx - rx * 1.05, top + ry * 0.8), (cx - rx * 0.8, top + ry * 0.25),
+        ]
+        pygame.draw.polygon(sc, color, pts, 2)
+        pygame.draw.ellipse(sc, color, (cx - rx * 0.45, cy - 6, 8, 13), 2)
+        pygame.draw.circle(sc, color, (int(cx + rx * 0.55), int(top + ry * 0.8)), 2)
+
+    def draw_hand_icon(self, r, color):
+        sc = self.screen
+        cx, cy = r.center
+        palm = pygame.Rect(0, 0, r.w * 0.5, r.h * 0.42)
+        palm.midbottom = (cx, r.bottom)
+        pygame.draw.rect(sc, color, palm, 2, border_radius=7)
+        fw = palm.w // 4
+        for i, length in enumerate((0.38, 0.48, 0.45, 0.34)):
+            f = pygame.Rect(palm.x + i * fw + 1, 0, fw - 2, r.h * length)
+            f.bottom = palm.y + 6
+            pygame.draw.rect(sc, color, f, 2, border_radius=4)
+        t = pygame.Surface((fw + 2, int(r.h * 0.3)), pygame.SRCALPHA)
+        pygame.draw.rect(t, color, t.get_rect(), 2, border_radius=4)
+        t = pygame.transform.rotate(t, 40)
+        sc.blit(t, t.get_rect(center=(palm.x - 2, palm.y + palm.h * 0.45)))
 
     def draw_play(self):
         frame = self.draw_room()

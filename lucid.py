@@ -190,6 +190,14 @@ class Game:
         self.cache = None
         self.hand = {5: self.img("checks/hand5.jpg"), 6: self.img("checks/hand6.jpg")}
         self.cover = self.img("cover.jpg")
+        self.icon_src = {}
+        for name in ("face_front", "face_profile", "hand"):
+            path = self.asset(f"icons/{name}.png")
+            if path:
+                img = pygame.transform.smoothscale(pygame.image.load(path).convert(), (56, 56))
+                arr = pygame.surfarray.array3d(img).astype(np.float32).mean(axis=2)
+                self.icon_src[name] = np.clip((arr - 15) * 3.0, 0, 255).astype(np.uint8)
+        self.icon_cache = {}
 
     def make_patch(self, surf):
         a = pygame.surfarray.array3d(surf).astype(np.int16)
@@ -667,12 +675,18 @@ class Game:
             pygame.draw.rect(sc, color, r, 2 if hot else 1)
             inner = r.inflate(-14, -18).move(0, -5)
             if bid == "ask":
-                if self.profile_t > 0:
-                    self.draw_face_profile(inner, OKC)
-                else:
-                    self.draw_face_front(inner, color)
+                name, col = ("face_profile", OKC) if self.profile_t > 0 else ("face_front", color)
             else:
-                self.draw_hand_icon(inner, color)
+                name, col = "hand", color
+            icon = self.icon(name, col)
+            if icon:
+                sc.blit(icon, icon.get_rect(center=inner.center))
+            elif name == "face_profile":
+                self.draw_face_profile(inner, col)
+            elif name == "face_front":
+                self.draw_face_front(inner, col)
+            else:
+                self.draw_hand_icon(inner, col)
             img = self.f_tiny.render(label, True, color)
             sc.blit(img, img.get_rect(midbottom=(r.centerx, r.bottom - 2)))
 
@@ -699,6 +713,18 @@ class Game:
                     self.center_text("Next round in a moment...  (or click)", self.f_small, DIM, H - 132)
                 else:
                     self.center_text("SPACE or click: next round", self.f_small, DIM, H - 132)
+
+    def icon(self, name, color):
+        if name not in self.icon_src:
+            return None
+        key = (name, color)
+        if key not in self.icon_cache:
+            a = self.icon_src[name]
+            s = pygame.Surface(a.shape, pygame.SRCALPHA)
+            s.fill((*color, 0))
+            pygame.surfarray.pixels_alpha(s)[:] = a
+            self.icon_cache[key] = s
+        return self.icon_cache[key]
 
     def draw_face_front(self, r, color):
         sc = self.screen

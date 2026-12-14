@@ -17,6 +17,7 @@ VOICE_AWAY_TIME = 2.0
 VOICE_NEXT_TIME = 5.0
 MIC_THRESHOLD = 0.06
 VOICE_HOLD = 0.3
+MUSIC_VOLUME = 0.35
 ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lucid_assets")
 
 VOID = (5, 6, 5)
@@ -160,10 +161,15 @@ class Game:
         self.snd = {}
         try:
             pygame.mixer.init()
-            for name in ("ambient.wav", "am_i_dreaming.wav", "im_dreaming.wav", "scream.mp3"):
+            for name in ("am_i_dreaming.wav", "im_dreaming.wav", "scream.mp3"):
                 path = self.asset(os.path.join("audio", name))
                 if path:
                     self.snd[name.split(".")[0]] = pygame.mixer.Sound(path)
+            music = self.asset(os.path.join("audio", "where_sleep_begins.mp3"))
+            if music:
+                pygame.mixer.music.load(music)
+                pygame.mixer.music.set_volume(MUSIC_VOLUME)
+                pygame.mixer.music.play(-1)
         except pygame.error:
             self.snd = {}
 
@@ -303,7 +309,6 @@ class Game:
         self.start()
 
     def start(self):
-        self.play("ambient", 0.5, -1)
         self.new_round()
         if self.mic_error:
             self.msg(self.mic_error)
@@ -526,7 +531,6 @@ class Game:
                 self.start_check("hand")
             elif k == pygame.K_ESCAPE:
                 self.state = "title"
-                self.stop("ambient")
 
     def button_rects(self):
         out = []

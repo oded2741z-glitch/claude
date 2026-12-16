@@ -2383,6 +2383,7 @@ class SegmentationDataset(Dataset):
             m = m if m.mode in ("L", "P") else m.convert("L")
             mask = np.array(m.resize((IMG_SIZE, IMG_SIZE), Image.NEAREST), dtype=np.int64)
         mask[mask >= self.num_classes] = 255
+        mask[mask == 0] = 255
         return to_input(img, IMG_SIZE), torch.from_numpy(mask)
 
 
@@ -2417,7 +2418,8 @@ def main():
         sys.exit(1)
 
     num_classes = len(classes) + 1
-    print("Classes:", ["background"] + classes, flush=True)
+    print("Classes:", classes, flush=True)
+    print("Unpainted pixels are ignored - only painted areas are used for training", flush=True)
 
     batch = max(2, min(BATCH, len(train_samples)))
     if batch != BATCH:
@@ -2454,6 +2456,8 @@ def main():
         for images, masks in loader:
             images = images.to(device)
             masks = masks.to(device)
+            if not (masks != 255).any():
+                continue
             loss = criterion(model(images)["out"], masks)
             optimizer.zero_grad()
             loss.backward()
@@ -2468,6 +2472,8 @@ def main():
                 for v_images, v_masks in val_loader:
                     v_images = v_images.to(device)
                     v_masks = v_masks.to(device)
+                    if not (v_masks != 255).any():
+                        continue
                     v_loss = criterion(model(v_images)["out"], v_masks)
                     val_running += float(v_loss.item())
             val_loss = val_running / max(1, len(val_loader))

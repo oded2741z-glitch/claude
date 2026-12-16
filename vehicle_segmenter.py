@@ -70,12 +70,13 @@ REID_RADIUS_GROWTH = 0.1
 CONFIG_FILE = os.path.join(APP_DIR, "vehicle_segmenter.ini")
 CONFIG_DEFAULTS = {
     "fov": DEFAULT_FOV, "detect_every": 0, "target_width": DEFAULT_TARGET_WIDTH,
+    "input_size": 0, "confidence": THRESHOLD,
     "crop_enabled": False, "crop_scale": 4.0, "crop_min": 640, "full_every": 0,
     "camera_source": "0", "camera_width": 0, "camera_height": 0,
     "intrinsics_enabled": False, "fx": 0.0, "fy": 0.0, "cx": 0.0, "cy": 0.0,
     "k1": 0.0, "k2": 0.0, "p1": 0.0, "p2": 0.0, "k3": 0.0, "calib_width": 0, "calib_height": 0,
 }
-DETECTION_KEYS = ("fov", "detect_every", "target_width")
+DETECTION_KEYS = ("fov", "detect_every", "target_width", "input_size", "confidence")
 CROP_KEYS = ("crop_enabled", "crop_scale", "crop_min", "full_every")
 CAMERA_KEYS = ("camera_source", "camera_width", "camera_height")
 INTRINSIC_PARAMS = ("fx", "fy", "cx", "cy", "k1", "k2", "p1", "p2", "k3")
@@ -331,6 +332,11 @@ class VehicleSegmenterApp:
                 config["detect_every"] = min(max(parser.getint("detection", "detect_every"), 0), 30)
             if "target_width" in detection:
                 config["target_width"] = min(max(parser.getfloat("detection", "target_width"), 0.1), 50.0)
+            if "input_size" in detection:
+                size = parser.getint("detection", "input_size")
+                config["input_size"] = min(size, 4096) if size >= 64 else 0
+            if "confidence" in detection:
+                config["confidence"] = min(max(parser.getfloat("detection", "confidence"), 0.05), 0.95)
             section = parser["crop"] if parser.has_section("crop") else {}
             if "crop_enabled" in section:
                 config["crop_enabled"] = parser.getboolean("crop", "crop_enabled")
@@ -398,6 +404,8 @@ class VehicleSegmenterApp:
             ("FOV (degrees)", "fov", f"{self.config['fov']:g}"),
             ("Detect every N frames (0 = Auto)", "detect_every", str(self.config["detect_every"])),
             ("Target width (m)", "target_width", f"{self.config['target_width']:g}"),
+            ("Input size (px, 0 = model default)", "input_size", str(self.config["input_size"])),
+            ("Confidence (0.05 - 0.95)", "confidence", f"{self.config['confidence']:g}"),
         ]
         detection_vars = {}
         for row, (label, key, value) in enumerate(detection_fields, start=2):
@@ -418,7 +426,7 @@ class VehicleSegmenterApp:
             panel, text="Crop around target", variable=crop_var,
             bg=BG_PANEL, fg=FG_TEXT, activebackground=BG_PANEL, activeforeground=ACCENT,
             selectcolor=BG_BUTTON, highlightthickness=0, bd=0, font=("Segoe UI", 10), cursor="hand2",
-        ).grid(row=5, column=0, columnspan=2, sticky="w", padx=12, pady=4)
+        ).grid(row=7, column=0, columnspan=2, sticky="w", padx=12, pady=4)
 
         fields = [
             ("Crop scale (x target size)", "crop_scale", f"{self.config['crop_scale']:g}"),
@@ -426,7 +434,7 @@ class VehicleSegmenterApp:
             ("Full frame every N detections (0 = off)", "full_every", str(self.config["full_every"])),
         ]
         variables = {}
-        for row, (label, key, value) in enumerate(fields, start=6):
+        for row, (label, key, value) in enumerate(fields, start=8):
             tk.Label(panel, text=label, bg=BG_PANEL, fg=FG_MUTED, font=("Segoe UI", 10)).grid(
                 row=row, column=0, sticky="w", padx=12, pady=4,
             )
@@ -445,20 +453,20 @@ class VehicleSegmenterApp:
             font=("Segoe UI", 10),
         )
         tk.Label(panel, text="Camera", bg=BG_PANEL, fg=ACCENT, font=("Segoe UI", 10, "bold")).grid(
-            row=9, column=0, columnspan=2, sticky="w", padx=12, pady=(12, 4),
+            row=11, column=0, columnspan=2, sticky="w", padx=12, pady=(12, 4),
         )
         tk.Label(panel, text="Camera (USB index or RTSP URL)", bg=BG_PANEL, fg=FG_MUTED, font=("Segoe UI", 10)).grid(
-            row=10, column=0, sticky="w", padx=12, pady=4,
+            row=12, column=0, sticky="w", padx=12, pady=4,
         )
         source_var = tk.StringVar(value=self.config["camera_source"])
         tk.Entry(panel, textvariable=source_var, width=34, **entry_style).grid(
-            row=10, column=1, sticky="e", padx=12, pady=4, ipady=4,
+            row=12, column=1, sticky="e", padx=12, pady=4, ipady=4,
         )
         tk.Label(panel, text="Resolution (empty = camera default)", bg=BG_PANEL, fg=FG_MUTED, font=("Segoe UI", 10)).grid(
-            row=11, column=0, sticky="w", padx=12, pady=4,
+            row=13, column=0, sticky="w", padx=12, pady=4,
         )
         resolution = tk.Frame(panel, bg=BG_PANEL)
-        resolution.grid(row=11, column=1, sticky="e", padx=12, pady=4)
+        resolution.grid(row=13, column=1, sticky="e", padx=12, pady=4)
         width_var = tk.StringVar(value=str(self.config["camera_width"]) if self.config["camera_width"] else "")
         height_var = tk.StringVar(value=str(self.config["camera_height"]) if self.config["camera_height"] else "")
         tk.Entry(resolution, textvariable=width_var, width=7, justify="center", **entry_style).pack(side="left", ipady=4)
@@ -466,16 +474,16 @@ class VehicleSegmenterApp:
         tk.Entry(resolution, textvariable=height_var, width=7, justify="center", **entry_style).pack(side="left", ipady=4)
 
         tk.Label(panel, text="Intrinsics", bg=BG_PANEL, fg=ACCENT, font=("Segoe UI", 10, "bold")).grid(
-            row=12, column=0, columnspan=2, sticky="w", padx=12, pady=(12, 4),
+            row=14, column=0, columnspan=2, sticky="w", padx=12, pady=(12, 4),
         )
         intrinsics_var = tk.BooleanVar(value=self.config["intrinsics_enabled"])
         tk.Checkbutton(
             panel, text="Use intrinsics (camera only)", variable=intrinsics_var,
             bg=BG_PANEL, fg=FG_TEXT, activebackground=BG_PANEL, activeforeground=ACCENT,
             selectcolor=BG_BUTTON, highlightthickness=0, bd=0, font=("Segoe UI", 10), cursor="hand2",
-        ).grid(row=13, column=0, columnspan=2, sticky="w", padx=12, pady=4)
+        ).grid(row=15, column=0, columnspan=2, sticky="w", padx=12, pady=4)
         params = tk.Frame(panel, bg=BG_PANEL)
-        params.grid(row=14, column=0, columnspan=2, sticky="we", padx=12, pady=4)
+        params.grid(row=16, column=0, columnspan=2, sticky="we", padx=12, pady=4)
         param_vars = {}
         for i, key in enumerate(INTRINSIC_PARAMS):
             value = self.config[key]
@@ -487,10 +495,10 @@ class VehicleSegmenterApp:
                 row=i // 3, column=(i % 3) * 2 + 1, sticky="w", pady=3, ipady=4,
             )
         tk.Label(panel, text="Calibration resolution (empty = camera resolution)", bg=BG_PANEL, fg=FG_MUTED, font=("Segoe UI", 10)).grid(
-            row=15, column=0, sticky="w", padx=12, pady=4,
+            row=17, column=0, sticky="w", padx=12, pady=4,
         )
         calib_res = tk.Frame(panel, bg=BG_PANEL)
-        calib_res.grid(row=15, column=1, sticky="e", padx=12, pady=4)
+        calib_res.grid(row=17, column=1, sticky="e", padx=12, pady=4)
         calib_w_var = tk.StringVar(value=str(self.config["calib_width"]) if self.config["calib_width"] else "")
         calib_h_var = tk.StringVar(value=str(self.config["calib_height"]) if self.config["calib_height"] else "")
         tk.Entry(calib_res, textvariable=calib_w_var, width=7, justify="center", **entry_style).pack(side="left", ipady=4)
@@ -498,7 +506,7 @@ class VehicleSegmenterApp:
         tk.Entry(calib_res, textvariable=calib_h_var, width=7, justify="center", **entry_style).pack(side="left", ipady=4)
 
         message = tk.Label(panel, text="", bg=BG_PANEL, fg=DANGER, font=("Segoe UI", 9))
-        message.grid(row=17, column=0, columnspan=2, sticky="w", padx=12)
+        message.grid(row=19, column=0, columnspan=2, sticky="w", padx=12)
 
         def parse_resolution(width_text, height_text, name):
             width_text, height_text = width_text.strip(), height_text.strip()
@@ -533,7 +541,7 @@ class VehicleSegmenterApp:
             self.open_calibration(win, source, resolution_value[0], resolution_value[1], apply_calibration)
 
         calibrate_row = tk.Frame(panel, bg=BG_PANEL)
-        calibrate_row.grid(row=16, column=0, columnspan=2, sticky="e", padx=12, pady=4)
+        calibrate_row.grid(row=18, column=0, columnspan=2, sticky="e", padx=12, pady=4)
         self._button(calibrate_row, "Calibrate", calibrate).pack(side="left", padx=4)
 
         def save():
@@ -541,6 +549,8 @@ class VehicleSegmenterApp:
                 fov = float(detection_vars["fov"].get())
                 detect_every = int(detection_vars["detect_every"].get())
                 target_width = float(detection_vars["target_width"].get())
+                input_size = int(detection_vars["input_size"].get())
+                confidence = float(detection_vars["confidence"].get())
             except ValueError:
                 message.config(text="Please enter valid numbers")
                 return
@@ -552,6 +562,12 @@ class VehicleSegmenterApp:
                 return
             if not (0.1 <= target_width <= 50):
                 message.config(text="Target width must be between 0.1 and 50")
+                return
+            if input_size != 0 and not (64 <= input_size <= 4096):
+                message.config(text="Input size must be 0 or between 64 and 4096")
+                return
+            if not (0.05 <= confidence <= 0.95):
+                message.config(text="Confidence must be between 0.05 and 0.95")
                 return
             try:
                 scale = float(variables["crop_scale"].get())
@@ -596,6 +612,7 @@ class VehicleSegmenterApp:
                 return
             self.config = {
                 "fov": fov, "detect_every": detect_every, "target_width": target_width,
+                "input_size": input_size, "confidence": confidence,
                 "crop_enabled": bool(crop_var.get()), "crop_scale": scale, "crop_min": minimum, "full_every": every,
                 "camera_source": source, "camera_width": cam_w, "camera_height": cam_h,
                 "intrinsics_enabled": bool(intrinsics_var.get()), **intrinsics,
@@ -610,7 +627,7 @@ class VehicleSegmenterApp:
             win.destroy()
 
         buttons = tk.Frame(panel, bg=BG_PANEL)
-        buttons.grid(row=18, column=0, columnspan=2, sticky="e", padx=12, pady=(8, 12))
+        buttons.grid(row=20, column=0, columnspan=2, sticky="e", padx=12, pady=(8, 12))
         self._button(buttons, "Save", save).pack(side="left", padx=4)
         self._button(buttons, "Cancel", win.destroy).pack(side="left", padx=4)
 
@@ -1144,8 +1161,8 @@ class VehicleSegmenterApp:
         tracker = ByteTrackTracker(
             lost_track_buffer=int(fps * TRACK_MEMORY_SECONDS),
             frame_rate=fps,
-            track_activation_threshold=THRESHOLD,
-            high_conf_det_threshold=THRESHOLD,
+            track_activation_threshold=self.config["confidence"],
+            high_conf_det_threshold=self.config["confidence"],
         )
         shared = {"frame": None, "frame_index": 0, "result_index": -1, "items": [], "mask": None, "error": None, "fps": fps}
         mutex = threading.Lock()
@@ -1302,7 +1319,8 @@ class VehicleSegmenterApp:
     def _segment(self, rgb):
         import torch
         h, w = rgb.shape[:2]
-        size = self.img_size
+        size = self.config["input_size"] or self.img_size
+        threshold = self.config["confidence"]
         resized = np.asarray(Image.fromarray(rgb).resize((size, size), Image.BILINEAR), dtype=np.float32) / 255.0
         normalized = ((resized - IMAGENET_MEAN) / IMAGENET_STD).transpose(2, 0, 1)
         x = torch.from_numpy(np.ascontiguousarray(normalized)).unsqueeze(0).to(self.torch_device)
@@ -1310,7 +1328,7 @@ class VehicleSegmenterApp:
             logits = self.model(x)["out"]
             score, pred = torch.softmax(logits, dim=1)[0].max(dim=0)
         score = score.cpu().numpy()
-        mask = ((pred.cpu().numpy() == self.target_index) & (score >= THRESHOLD)).astype(np.uint8)
+        mask = ((pred.cpu().numpy() == self.target_index) & (score >= threshold)).astype(np.uint8)
         count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
         sx, sy = w / size, h / size
         boxes, confidences = [], []

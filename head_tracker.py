@@ -4,29 +4,24 @@ ACCENT = (0, 102, 255)
 WHITE = (255, 255, 255)
 BAR = (18, 18, 18)
 WINDOW = "Head Tracker"
-REDETECT_EVERY = 10
+BRIGHTNESS = 220
+MIN_AREA = 3
+PAD = 10
 
 
-def largest_face(faces):
-    return max(faces, key=lambda f: f[2] * f[3])
-
-
-def detect(gray, frontal, profile):
-    params = dict(scaleFactor=1.1, minNeighbors=6, minSize=(80, 80))
-    faces = list(frontal.detectMultiScale(gray, **params))
-    faces += list(profile.detectMultiScale(gray, **params))
-    width = gray.shape[1]
-    for x, y, w, h in profile.detectMultiScale(cv2.flip(gray, 1), **params):
-        faces.append((width - x - w, y, w, h))
-    if not faces:
+def find_led(gray):
+    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+    _, mask = cv2.threshold(blurred, BRIGHTNESS, 255, cv2.THRESH_BINARY)
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    contours = [c for c in contours if cv2.contourArea(c) >= MIN_AREA]
+    if not contours:
         return None
-    return tuple(int(v) for v in largest_face(faces))
+    return cv2.boundingRect(max(contours, key=cv2.contourArea))
 
 
-def direction(cx, cy, center, size):
+def direction(cx, cy, center, limit):
     dx = cx - center[0]
     dy = cy - center[1]
-    limit = size * 0.15
     if abs(dx) < limit and abs(dy) < limit:
         return "Center"
     if abs(dx) >= abs(dy):
@@ -35,41 +30,24 @@ def direction(cx, cy, center, size):
 
 
 def main():
-    frontal = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
-    profile = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_profileface.xml")
     cap = cv2.VideoCapture(0)
     if not cap.isOpened():
         print("Camera not found")
         return
 
-    tracker = None
     center = None
     smooth = None
-    frame_count = 0
 
     while True:
         ok, frame = cap.read()
         if not ok:
             break
         frame = cv2.flip(frame, 1)
-        gray = cv2.equalizeHist(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        limit = frame.shape[1] * 0.05
 
-        box = None
-        if tracker is None or frame_count % REDETECT_EVERY == 0:
-            found = detect(gray, frontal, profile)
-            if found is not None:
-                tracker = cv2.TrackerCSRT_create()
-                tracker.init(frame, found)
-                box = found
-        if box is None and tracker is not None:
-            tracked, result = tracker.update(frame)
-            if tracked:
-                box = tuple(int(v) for v in result)
-            else:
-                tracker = None
-        frame_count += 1
-
-        label = "No face"
+        label = "No LED"
+        box = find_led(gray)
         if box is not None:
             x, y, w, h = box
             cx, cy = x + w / 2, y + h / 2
@@ -79,8 +57,8 @@ def main():
                 smooth = (smooth[0] * 0.7 + cx * 0.3, smooth[1] * 0.7 + cy * 0.3)
             if center is None:
                 center = smooth
-            label = direction(smooth[0], smooth[1], center, w)
-            cv2.rectangle(frame, (x, y), (x + w, y + h), ACCENT, 2)
+            label = direction(smooth[0], smooth[1], center, limit)
+            cv2.rectangle(frame, (x - PAD, y - PAD), (x + w + PAD, y + h + PAD), ACCENT, 2)
             cv2.circle(frame, (int(smooth[0]), int(smooth[1])), 4, ACCENT, -1)
             cv2.circle(frame, (int(center[0]), int(center[1])), 4, WHITE, 1)
 

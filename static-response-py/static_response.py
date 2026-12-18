@@ -2062,13 +2062,9 @@ def jumpscare(room=None):
 # ---------------------------------------------------------------- stage 1: questions
 
 QUESTIONS = [
-    ("Are you alone right now?", "Then who is standing behind you?"),
-    ("Do you like birthday parties?", "Everyone likes parties. Think again."),
-    ("Is anyone else home tonight?", "Good. Then no one will hear."),
     ("Did you have an imaginary friend when you were little?", "Sometimes people lie when it makes them uncomfortable."),
     ("Did anyone else ever see your friend?", "Someone did."),
     ("Did your friend ever ask you to keep a secret?", "You kept it very well."),
-    ("Did you ever say goodbye to your friend?", "He's still waiting for you to say it."),
 ]
 NO_REPLY_MS = 5000
 

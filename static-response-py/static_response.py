@@ -2371,7 +2371,7 @@ STORY_SAD = [
 ]
 STORY_DARK = [
     "But the night you stopped talking to him, he whispered that he would wait until you were alone again.",
-    "Tonight you answered our questions. You said you were alone.",
+    "Tonight you answered our questions. You told us about your friend.",
     "You put your hand on the screen, and something on the other side pressed back.",
     "Look at the dark glass. Just behind your shoulder.",
     'He always used to smile and say, "Now it\'s just you and me."',

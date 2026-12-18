@@ -711,6 +711,7 @@ class Assets:
             self.glass = {"tv_empty": empty}
             self._load_room()
             self.room_scares = {}
+            self.story_imgs = {}
             self.clips = [self.intro, self.scare, self.walker, self.turn, empty]
             return
         self.eye = css_filter(read_rgb("eye.jpg"), ("gray", 1), ("contrast", 1.2), ("bright", 0.9))
@@ -721,6 +722,11 @@ class Assets:
         self.peek = {"flash": (css_filter(read_rgb("family.jpg"), ("gray", 1), ("bright", 0.95), ("contrast", 1.4)), 0.9, 1.05),
                      "p3": (css_filter(read_rgb("story_end.jpg"), ("gray", 1), ("bright", 0.95), ("contrast", 1.2)), 1.0, 1.0)}
         self.narr = [load_sound("story1.wav"), load_sound("story2.wav")]
+        self.story_imgs = {}
+        for _, n in STORY1_IMGS + STORY2_IMGS:
+            im = read_optional(os.path.join("story", n + ".jpg"))
+            if im is not None:
+                self.story_imgs[n] = im
         self.music_box = make_music_box()
         self.room_empty = None
         self.tv_set = read_optional("tv_set.jpg")
@@ -1523,6 +1529,7 @@ class Renderer:
             c.fill((0, 0, 0))
         if now_ms() < S.flash_until and S.flash_img is not None:
             self.draw_flash(c, S.flash_img)
+        self.draw_story_bg(c)
         self.draw_peek(c)
         self.draw_hand(c)
         self.draw_back(c)
@@ -1810,6 +1817,38 @@ class Renderer:
             fh = font("display", px).get_height()
             c.blit(img, (int((W - img.get_width()) / 2), int(H - 0.07 * H - fh - pad)))
 
+    def story_surface(self, name):
+        key = ("story", name, self.W, self.H)
+        img = self._hand_cache.get(key)
+        if img is None:
+            rgb = A.story_imgs[name]
+            ih, iw = rgb.shape[:2]
+            k = max(self.W / iw, self.H / ih) if iw / ih > 1.2 else min(self.W / iw, self.H / ih)
+            sm = pygame.transform.smoothscale(rgb_surface(rgb), (max(1, int(iw * k)), max(1, int(ih * k))))
+            img = pygame.Surface((self.W, self.H)).convert()
+            img.fill((0, 0, 0))
+            img.blit(sm, ((self.W - sm.get_width()) // 2, (self.H - sm.get_height()) // 2))
+            v = int(255 * STORY_BG_LEVEL)
+            img.fill((v, v, v), special_flags=pygame.BLEND_RGB_MULT)
+            self._hand_cache[key] = img
+        return img
+
+    def draw_story_bg(self, c):
+        sb = S.story_bg
+        if not sb:
+            return
+        t = (now_ms() - sb["t0"]) / 1000
+        shown = [(t0, n) for t0, n in sb["seq"] if t0 <= t and n in A.story_imgs]
+        if not shown:
+            return
+        if len(shown) >= 2:
+            c.blit(self.story_surface(shown[-2][1]), (0, 0))
+        t0, n = shown[-1]
+        img = self.story_surface(n)
+        img.set_alpha(int(255 * clamp((t - t0) / STORY_BG_FADE, 0, 1)))
+        c.blit(img, (0, 0))
+        img.set_alpha(None)
+
     def draw_peek(self, c):
         if not S.peek:
             return
@@ -1989,6 +2028,7 @@ class State:
     hand_player = None
     shake_until = 0
     peek = None
+    story_bg = None
     walker = False
     walker_player = None
     walker_from = None
@@ -2340,6 +2380,14 @@ STORY_DARK = [
     'She whispered, "You don\'t need friends. You have me."',
 ]
 STORY_LAST = '"No one will ever love you like Mommy."'
+STORY1_IMGS = [(0.0, "cafeteria"), (15.1, "party"), (20.9, "window"), (28.0, "door"), (49.6, "hug"), (58.4, "mother")]
+STORY2_IMGS = [(19.1, "tv"), (29.2, "kiss"), (35.4, "bells")]
+STORY_BG_LEVEL = 0.35
+STORY_BG_FADE = 0.9
+
+
+def story_bg(seq):
+    S.story_bg = dict(seq=seq, t0=now_ms()) if seq else None
 
 
 def peek_flash():
@@ -2352,13 +2400,16 @@ def stage_story():
     S.peek = None
     row = Row([Button("CONTINUE")], hidden=True)
     show_panel([StoryBlock(STORY_SAD), row])
+    story_bg(STORY1_IMGS)
     n1 = play_narration(A.narr[0])
     yield A.narr[0].get_length() * 1000 if n1 else 5000
     yield from wait_done(row)
     stop_narration(n1)
     hide_panel()
+    story_bg(None)
     yield 1200
     show_panel([StoryBlock(STORY_DARK, STORY_LAST)])
+    story_bg(STORY2_IMGS)
     n2 = play_narration(A.narr[1])
     if n2:
         yield 19200
@@ -2373,6 +2424,7 @@ def stage_story():
         yield from peek_flash()
         yield 5000
     stop_narration(None)
+    story_bg(None)
     show_panel([Wall()])
     S.peek = "p3"
     cue_whisper(0.9)
@@ -3194,6 +3246,7 @@ def return_to_menu():
             S.scare["player"].pause()
         S.scare = None
     S.peek = None
+    S.story_bg = None
     S.hand = None
     S.blackout = False
     S.flash_until = 0

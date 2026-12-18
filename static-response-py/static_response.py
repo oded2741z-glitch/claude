@@ -2390,12 +2390,6 @@ def story_bg(seq):
     S.story_bg = dict(seq=seq, t0=now_ms()) if seq else None
 
 
-def peek_flash():
-    S.peek = "flash"
-    yield 2000
-    S.peek = None
-
-
 def stage_story():
     S.peek = None
     row = Row([Button("CONTINUE")], hidden=True)
@@ -2411,18 +2405,7 @@ def stage_story():
     show_panel([StoryBlock(STORY_DARK, STORY_LAST)])
     story_bg(STORY2_IMGS)
     n2 = play_narration(A.narr[1])
-    if n2:
-        yield 19200
-        yield from peek_flash()
-        yield 8000
-        yield from peek_flash()
-        yield max(0, A.narr[1].get_length() * 1000 - 31200)
-    else:
-        yield 5000
-        yield from peek_flash()
-        yield 6000
-        yield from peek_flash()
-        yield 5000
+    yield A.narr[1].get_length() * 1000 if n2 else 20000
     stop_narration(None)
     story_bg(None)
     show_panel([Wall()])

@@ -2125,7 +2125,6 @@ def stage_questions():
 ACTIONS = [
     dict(text="Your friend is whispering to you.", volume=True),
     dict(text="Close your eyes and count to ten. Your friend will hide.", eyes=True),
-    dict(text="Bring your favorite toy and show it to your friend.", done="Press DONE when you are back."),
     dict(text="Put your hand on the screen. Your friend wants to hold it.", hold="Do not move it.", secs=11, hand=True),
 ]
 

@@ -1,13 +1,18 @@
+import base64
 import math
 import os
 import queue
-import shutil
-import subprocess
+import random
+import re
+import socket
+import struct
 import sys
 import threading
 import time
 import tkinter as tk
+from fractions import Fraction
 from tkinter import filedialog
+from urllib.parse import urlparse
 
 os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
 
@@ -33,6 +38,9 @@ THRESHOLD = 0.5
 BOX_PERSON = (255, 255, 255)
 BOX_VEHICLE = (0, 102, 255)
 LABEL_BG = (18, 18, 18)
+RTP_PT = 96
+RTP_MAX_PAYLOAD = 1400
+RTSP_MAX_WIDTH = 1280
 
 
 def estimate_distance(real_height, box_height, frame_width, fov_deg):
@@ -65,51 +73,341 @@ def draw_detections(frame, detections, fov_deg):
     return frame
 
 
-class RtspOutput:
-    def __init__(self, url, width, height):
-        self.url = url
+def split_nals(data):
+    nals = []
+    i = 0
+    n = len(data)
+    starts = []
+    while i < n - 2:
+        if data[i] == 0 and data[i + 1] == 0 and data[i + 2] == 1:
+            starts.append(i + 3)
+            i += 3
+        else:
+            i += 1
+    for k, s in enumerate(starts):
+        e = starts[k + 1] - 3 if k + 1 < len(starts) else n
+        nal = data[s:e].rstrip(b"\x00") if k + 1 < len(starts) else data[s:e]
+        if nal:
+            nals.append(nal)
+    return nals
+
+
+def packetize(nals):
+    payloads = []
+    for idx, nal in enumerate(nals):
+        last_nal = idx == len(nals) - 1
+        if len(nal) <= RTP_MAX_PAYLOAD:
+            payloads.append((nal, last_nal))
+            continue
+        header = nal[0]
+        indicator = (header & 0xE0) | 28
+        nal_type = header & 0x1F
+        data = nal[1:]
+        step = RTP_MAX_PAYLOAD - 2
+        for pos in range(0, len(data), step):
+            chunk = data[pos:pos + step]
+            fu = nal_type
+            if pos == 0:
+                fu |= 0x80
+            end = pos + step >= len(data)
+            if end:
+                fu |= 0x40
+            payloads.append((bytes([indicator, fu]) + chunk, last_nal and end))
+    return payloads
+
+
+class H264Encoder:
+    def __init__(self, width, height):
+        import av
+        from av.video.frame import PictureType
+        self.av = av
+        self.key_type = PictureType.I
         self.width = width
         self.height = height
-        self.proc = None
+        self.ctx = av.CodecContext.create("libx264", "w")
+        self.ctx.width = width
+        self.ctx.height = height
+        self.ctx.pix_fmt = "yuv420p"
+        self.ctx.time_base = Fraction(1, 90000)
+        self.ctx.framerate = Fraction(30, 1)
+        self.ctx.options = {
+            "preset": "ultrafast",
+            "tune": "zerolatency",
+            "x264-params": "repeat-headers=1:keyint=60:scenecut=0",
+        }
+        self.force_key = True
 
-    def start(self):
-        ffmpeg = shutil.which("ffmpeg")
-        if ffmpeg is None:
-            raise RuntimeError("ffmpeg not found in PATH")
-        cmd = [
-            ffmpeg, "-hide_banner", "-loglevel", "error",
-            "-f", "rawvideo", "-pix_fmt", "bgr24",
-            "-s", f"{self.width}x{self.height}",
-            "-use_wallclock_as_timestamps", "1",
-            "-i", "-",
-            "-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
-            "-pix_fmt", "yuv420p", "-g", "30",
-            "-f", "rtsp", "-rtsp_transport", "tcp", self.url,
-        ]
-        flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE,
-                                     creationflags=flags)
+    def encode(self, frame, pts):
+        vf = self.av.VideoFrame.from_ndarray(frame, format="bgr24")
+        vf = vf.reformat(width=self.width, height=self.height, format="yuv420p")
+        vf.pts = pts
+        if self.force_key:
+            vf.pict_type = self.key_type
+            self.force_key = False
+        return b"".join(bytes(p) for p in self.ctx.encode(vf))
 
-    def write(self, frame):
-        if self.proc is None or self.proc.poll() is not None:
-            err = b""
-            if self.proc is not None and self.proc.stderr is not None:
-                err = self.proc.stderr.read() or b""
-            raise RuntimeError("RTSP output stopped: " + err.decode(errors="ignore").strip()[-200:])
-        self.proc.stdin.write(frame.tobytes())
+
+class RtspClient:
+    def __init__(self, sock, addr):
+        self.sock = sock
+        self.addr = addr
+        self.lock = threading.Lock()
+        self.session = "%08X" % random.getrandbits(32)
+        self.ssrc = random.getrandbits(32)
+        self.seq = random.getrandbits(16)
+        self.tcp = True
+        self.channel = 0
+        self.udp = None
+        self.udp_target = None
+        self.playing = False
+
+    def send_rtp(self, payload, marker, ts):
+        header = struct.pack("!BBHII", 0x80, (0x80 if marker else 0) | RTP_PT,
+                             self.seq, ts, self.ssrc)
+        self.seq = (self.seq + 1) & 0xFFFF
+        packet = header + payload
+        if self.tcp:
+            with self.lock:
+                self.sock.sendall(b"$" + bytes([self.channel]) +
+                                  struct.pack("!H", len(packet)) + packet)
+        else:
+            self.udp.sendto(packet, self.udp_target)
 
     def close(self):
-        if self.proc is None:
-            return
+        self.playing = False
+        for s in (self.sock, self.udp):
+            if s is not None:
+                try:
+                    s.close()
+                except OSError:
+                    pass
+
+
+class RtspServer:
+    def __init__(self, port):
+        self.port = port
+        self.listener = socket.create_server(("", port))
+        self.listener.settimeout(0.5)
+        self.clients = []
+        self.clients_lock = threading.Lock()
+        self.running = True
+        self.encoder = None
+        self.sps = None
+        self.pps = None
+        self.ready = threading.Event()
+        self.start_time = None
+        self.ts_base = random.getrandbits(32)
+        threading.Thread(target=self.accept_loop, daemon=True).start()
+
+    @staticmethod
+    def local_ip():
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
-            self.proc.stdin.close()
-        except Exception:
+            s.connect(("10.255.255.255", 1))
+            return s.getsockname()[0]
+        except OSError:
+            return "127.0.0.1"
+        finally:
+            s.close()
+
+    def url(self):
+        return f"rtsp://{self.local_ip()}:{self.port}/live"
+
+    def viewers(self):
+        with self.clients_lock:
+            return sum(1 for c in self.clients if c.playing)
+
+    def accept_loop(self):
+        while self.running:
+            try:
+                sock, addr = self.listener.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            sock.settimeout(5)
+            client = RtspClient(sock, addr)
+            with self.clients_lock:
+                self.clients.append(client)
+            threading.Thread(target=self.client_loop, args=(client,), daemon=True).start()
+
+    def remove(self, client):
+        client.close()
+        with self.clients_lock:
+            if client in self.clients:
+                self.clients.remove(client)
+
+    def client_loop(self, client):
+        buf = b""
+        try:
+            while self.running:
+                try:
+                    data = client.sock.recv(4096)
+                except socket.timeout:
+                    continue
+                if not data:
+                    break
+                buf += data
+                while buf:
+                    if buf[0] == 0x24:
+                        if len(buf) < 4:
+                            break
+                        size = struct.unpack("!H", buf[2:4])[0]
+                        if len(buf) < 4 + size:
+                            break
+                        buf = buf[4 + size:]
+                        continue
+                    end = buf.find(b"\r\n\r\n")
+                    if end < 0:
+                        break
+                    head = buf[:end].decode(errors="ignore")
+                    headers = {}
+                    lines = head.split("\r\n")
+                    for line in lines[1:]:
+                        if ":" in line:
+                            k, v = line.split(":", 1)
+                            headers[k.strip().lower()] = v.strip()
+                    length = int(headers.get("content-length", "0") or 0)
+                    if len(buf) < end + 4 + length:
+                        break
+                    buf = buf[end + 4 + length:]
+                    if not self.handle(client, lines[0], headers):
+                        return
+        except OSError:
             pass
+        finally:
+            self.remove(client)
+
+    def reply(self, client, cseq, code="200 OK", extra=(), body=b""):
+        lines = [f"RTSP/1.0 {code}", f"CSeq: {cseq}", "Server: RF-DETR Detector"]
+        lines.extend(extra)
+        if body:
+            lines.append("Content-Type: application/sdp")
+            lines.append(f"Content-Length: {len(body)}")
+        msg = ("\r\n".join(lines) + "\r\n\r\n").encode() + body
+        with client.lock:
+            client.sock.sendall(msg)
+
+    def sdp(self, client):
+        ip = client.sock.getsockname()[0]
+        profile = self.sps[1:4].hex().upper()
+        sets = base64.b64encode(self.sps).decode() + "," + base64.b64encode(self.pps).decode()
+        return (
+            "v=0\r\n"
+            f"o=- {client.session} 1 IN IP4 {ip}\r\n"
+            "s=RF-DETR Detector\r\n"
+            f"c=IN IP4 {ip}\r\n"
+            "t=0 0\r\n"
+            "a=control:*\r\n"
+            f"m=video 0 RTP/AVP {RTP_PT}\r\n"
+            f"a=rtpmap:{RTP_PT} H264/90000\r\n"
+            f"a=fmtp:{RTP_PT} packetization-mode=1;profile-level-id={profile};"
+            f"sprop-parameter-sets={sets}\r\n"
+            "a=control:trackID=0\r\n"
+        ).encode()
+
+    def handle(self, client, request_line, headers):
+        parts = request_line.split()
+        if len(parts) < 2:
+            return False
+        method, url = parts[0].upper(), parts[1]
+        cseq = headers.get("cseq", "0")
+        session = f"Session: {client.session};timeout=60"
+        path = urlparse(url).path
+        if method == "OPTIONS":
+            self.reply(client, cseq, extra=[
+                "Public: OPTIONS, DESCRIBE, SETUP, PLAY, TEARDOWN, GET_PARAMETER"])
+        elif method == "DESCRIBE":
+            if not path.rstrip("/").startswith("/live"):
+                self.reply(client, cseq, "404 Not Found")
+            elif not self.ready.wait(20):
+                self.reply(client, cseq, "503 Service Unavailable")
+            else:
+                base = url if url.endswith("/") else url + "/"
+                self.reply(client, cseq, extra=[f"Content-Base: {base}"], body=self.sdp(client))
+        elif method == "SETUP":
+            transport = headers.get("transport", "")
+            ssrc = "%08X" % client.ssrc
+            if "RTP/AVP/TCP" in transport.upper():
+                m = re.search(r"interleaved=(\d+)(?:-(\d+))?", transport)
+                ch = int(m.group(1)) if m else 0
+                client.tcp = True
+                client.channel = ch
+                reply_t = f"RTP/AVP/TCP;unicast;interleaved={ch}-{ch + 1};ssrc={ssrc}"
+            else:
+                m = re.search(r"client_port=(\d+)(?:-(\d+))?", transport)
+                if m is None or "multicast" in transport.lower():
+                    self.reply(client, cseq, "461 Unsupported Transport")
+                    return True
+                rtp_port = int(m.group(1))
+                client.tcp = False
+                client.udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                client.udp.bind(("", 0))
+                client.udp_target = (client.addr[0], rtp_port)
+                sp = client.udp.getsockname()[1]
+                reply_t = (f"RTP/AVP;unicast;client_port={rtp_port}-{rtp_port + 1};"
+                           f"server_port={sp}-{sp + 1};ssrc={ssrc}")
+            self.reply(client, cseq, extra=[f"Transport: {reply_t}", session])
+        elif method == "PLAY":
+            self.reply(client, cseq, extra=[session, "Range: npt=0.000-"])
+            client.playing = True
+            if self.encoder is not None:
+                self.encoder.force_key = True
+        elif method == "TEARDOWN":
+            self.reply(client, cseq, extra=[session])
+            return False
+        elif method in ("GET_PARAMETER", "SET_PARAMETER"):
+            self.reply(client, cseq, extra=[session])
+        else:
+            self.reply(client, cseq, "501 Not Implemented")
+        return True
+
+    def send_frame(self, frame):
+        h, w = frame.shape[:2]
+        if self.encoder is None:
+            scale = min(1.0, RTSP_MAX_WIDTH / w)
+            ew = max(2, int(w * scale) // 2 * 2)
+            eh = max(2, int(h * scale) // 2 * 2)
+            self.encoder = H264Encoder(ew, eh)
+            self.start_time = time.perf_counter()
+        pts = int((time.perf_counter() - self.start_time) * 90000)
+        data = self.encoder.encode(frame, pts)
+        if not data:
+            return
+        nals = split_nals(data)
+        for nal in nals:
+            nal_type = nal[0] & 0x1F
+            if nal_type == 7:
+                self.sps = nal
+            elif nal_type == 8:
+                self.pps = nal
+        if self.sps is not None and self.pps is not None:
+            self.ready.set()
+        with self.clients_lock:
+            targets = [c for c in self.clients if c.playing]
+        if not targets:
+            return
+        ts = (self.ts_base + pts) & 0xFFFFFFFF
+        payloads = packetize(nals)
+        for client in targets:
+            try:
+                for payload, marker in payloads:
+                    client.send_rtp(payload, marker, ts)
+            except OSError:
+                self.remove(client)
+
+    def close(self):
+        self.running = False
         try:
-            self.proc.wait(timeout=3)
-        except Exception:
-            self.proc.kill()
-        self.proc = None
+            self.listener.close()
+        except OSError:
+            pass
+        with self.clients_lock:
+            clients = list(self.clients)
+            self.clients.clear()
+        for c in clients:
+            c.close()
 
 
 class DetectorApp(tk.Tk):
@@ -136,7 +434,7 @@ class DetectorApp(tk.Tk):
         self.source_value = tk.StringVar(value="")
         self.fov_var = tk.StringVar(value="60")
         self.out_enabled = tk.BooleanVar(value=False)
-        self.out_url = tk.StringVar(value="rtsp://localhost:8554/live")
+        self.out_port = tk.StringVar(value="8554")
         self.status = tk.StringVar(value="Ready")
         self.fps_text = tk.StringVar(value="")
 
@@ -206,8 +504,9 @@ class DetectorApp(tk.Tk):
                        bg=BAR, fg=TEXT, selectcolor=CONTROL, activebackground=BAR,
                        activeforeground=ACCENT, highlightthickness=0, bd=0,
                        cursor="hand2").pack(side="left")
-        self.out_entry = self.entry(opts, self.out_url, 34)
-        self.out_entry.pack(side="left", padx=8, ipady=3)
+        self.label(opts, "Port").pack(side="left", padx=(10, 0))
+        self.out_entry = self.entry(opts, self.out_port, 6)
+        self.out_entry.pack(side="left", padx=6, ipady=3)
         self.quit_btn = self.button(opts, "Quit", self.quit_app, fg=DANGER)
         self.quit_btn.pack(side="right")
         self.stop_btn = self.button(opts, "Stop", self.stop)
@@ -289,13 +588,16 @@ class DetectorApp(tk.Tk):
         except ValueError as exc:
             self.status.set(str(exc))
             return
-        out_url = self.out_url.get().strip() if self.out_enabled.get() else None
-        if out_url is not None and not out_url.lower().startswith("rtsp://"):
-            self.status.set("RTSP output URL must start with rtsp://")
-            return
+        out_port = None
+        if self.out_enabled.get():
+            port_text = self.out_port.get().strip()
+            if not port_text.isdigit() or not 1 <= int(port_text) <= 65535:
+                self.status.set("RTSP port must be a number between 1 and 65535")
+                return
+            out_port = int(port_text)
         self.stop_event.clear()
         self.set_running(True)
-        self.worker = threading.Thread(target=self.run, args=(source, is_file, out_url),
+        self.worker = threading.Thread(target=self.run, args=(source, is_file, out_port),
                                        daemon=True)
         self.worker.start()
 
@@ -312,10 +614,15 @@ class DetectorApp(tk.Tk):
             self.model = RFDETRMedium(device=self.device)
         return self.model
 
-    def run(self, source, is_file, out_url):
+    def run(self, source, is_file, out_port):
         cap = None
-        output = None
+        server = None
         try:
+            if out_port is not None:
+                try:
+                    server = RtspServer(out_port)
+                except OSError as exc:
+                    raise RuntimeError(f"Cannot open RTSP port {out_port}: {exc}")
             model = self.load_model()
             self.messages.put(("status", "Opening source..."))
             cap = cv2.VideoCapture(source, cv2.CAP_FFMPEG) if isinstance(source, str) \
@@ -326,8 +633,8 @@ class DetectorApp(tk.Tk):
             frame_time = 1.0 / src_fps if is_file and 1 <= src_fps <= 120 else 0.0
             device_name = "GPU (CUDA)" if self.device == "cuda" else "CPU"
             status = f"Running on {device_name}"
-            if out_url:
-                status += f" | RTSP output: {out_url}"
+            if server is not None:
+                status += f" | RTSP: {server.url()}"
             self.messages.put(("status", status))
             last = time.perf_counter()
             smooth_fps = 0.0
@@ -340,24 +647,23 @@ class DetectorApp(tk.Tk):
                 detections = model.predict(frame[:, :, ::-1].copy(), threshold=THRESHOLD,
                                            include_source_image=False)
                 draw_detections(frame, detections, self.fov)
-                if out_url:
-                    if output is None:
-                        output = RtspOutput(out_url, frame.shape[1], frame.shape[0])
-                        output.start()
+                if server is not None:
                     try:
-                        output.write(frame)
-                    except (RuntimeError, OSError) as exc:
+                        server.send_frame(frame)
+                    except Exception as exc:
                         self.messages.put(("status", f"RTSP output error: {exc}"))
-                        output.close()
-                        output = None
-                        out_url = None
+                        server.close()
+                        server = None
                 with self.frame_lock:
                     self.latest_frame = frame
                 now = time.perf_counter()
                 inst = 1.0 / max(now - last, 1e-6)
                 smooth_fps = inst if smooth_fps == 0 else smooth_fps * 0.9 + inst * 0.1
                 last = now
-                self.messages.put(("fps", f"{smooth_fps:.1f} FPS"))
+                fps_line = f"{smooth_fps:.1f} FPS"
+                if server is not None:
+                    fps_line = f"Viewers: {server.viewers()} | " + fps_line
+                self.messages.put(("fps", fps_line))
                 wait = frame_time - (time.perf_counter() - t0)
                 if wait > 0:
                     time.sleep(wait)
@@ -368,8 +674,8 @@ class DetectorApp(tk.Tk):
         finally:
             if cap is not None:
                 cap.release()
-            if output is not None:
-                output.close()
+            if server is not None:
+                server.close()
             self.messages.put(("done", None))
 
     def refresh(self):

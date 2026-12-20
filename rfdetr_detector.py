@@ -15,6 +15,7 @@ from tkinter import filedialog
 from urllib.parse import urlparse
 
 os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
+os.environ["RF_HOME"] = os.path.dirname(os.path.abspath(__file__))
 
 import cv2
 from PIL import Image, ImageTk

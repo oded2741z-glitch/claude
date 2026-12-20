@@ -372,6 +372,9 @@ class RtspServer:
             eh = max(2, int(h * scale) // 2 * 2)
             self.encoder = H264Encoder(ew, eh)
             self.start_time = time.perf_counter()
+        if self.ready.is_set() and self.viewers() == 0:
+            self.encoder.force_key = True
+            return
         pts = int((time.perf_counter() - self.start_time) * 90000)
         data = self.encoder.encode(frame, pts)
         if not data:
@@ -423,6 +426,7 @@ class DetectorApp(tk.Tk):
 
         self.model = None
         self.device = None
+        self.optimized = False
         self.worker = None
         self.stop_event = threading.Event()
         self.frame_lock = threading.Lock()
@@ -612,12 +616,51 @@ class DetectorApp(tk.Tk):
             import torch
             from rfdetr import RFDETRMedium
             self.device = "cuda" if torch.cuda.is_available() else "cpu"
-            self.model = RFDETRMedium(device=self.device)
+            base = RFDETRMedium(device=self.device)
+            self.messages.put(("status", "Optimizing model for inference..."))
+            self.model = base
+            self.optimized = False
+            for options in ({}, {"compile": False}):
+                try:
+                    self.model = base.inference(**options)
+                    self.optimized = True
+                    break
+                except Exception:
+                    continue
         return self.model
+
+    def detect_loop(self, model, slot, slot_lock, new_frame, finished, result):
+        try:
+            while not finished.is_set():
+                if not new_frame.wait(0.2):
+                    continue
+                with slot_lock:
+                    frame = slot[0]
+                    slot[0] = None
+                    new_frame.clear()
+                if frame is None:
+                    continue
+                detections = model.predict(frame[:, :, ::-1].copy(), threshold=THRESHOLD,
+                                           include_source_image=False)
+                now = time.perf_counter()
+                with slot_lock:
+                    result["detections"] = detections
+                    last = result.get("time")
+                    result["time"] = now
+                    if last is not None:
+                        inst = 1.0 / max(now - last, 1e-6)
+                        prev = result.get("fps", 0.0)
+                        result["fps"] = inst if prev == 0 else prev * 0.8 + inst * 0.2
+        except Exception as exc:
+            with slot_lock:
+                result["error"] = f"Detection error: {exc}"
+            self.stop_event.set()
 
     def run(self, source, is_file, out_port):
         cap = None
         server = None
+        finished = threading.Event()
+        detector = None
         try:
             if out_port is not None:
                 try:
@@ -633,21 +676,34 @@ class DetectorApp(tk.Tk):
             src_fps = cap.get(cv2.CAP_PROP_FPS)
             frame_time = 1.0 / src_fps if is_file and 1 <= src_fps <= 120 else 0.0
             device_name = "GPU (CUDA)" if self.device == "cuda" else "CPU"
-            status = f"Running on {device_name}"
+            status = f"Running on {device_name}" + (" (optimized)" if self.optimized else "")
             if server is not None:
                 status += f" | RTSP: {server.url()}"
             self.messages.put(("status", status))
-            last = time.perf_counter()
-            smooth_fps = 0.0
+            slot = [None]
+            slot_lock = threading.Lock()
+            new_frame = threading.Event()
+            result = {}
+            detector = threading.Thread(target=self.detect_loop,
+                                        args=(model, slot, slot_lock, new_frame, finished, result),
+                                        daemon=True)
+            detector.start()
+            start = time.perf_counter()
+            frames = 0
+            last = start
+            video_fps = 0.0
             while not self.stop_event.is_set():
-                t0 = time.perf_counter()
                 ok, frame = cap.read()
                 if not ok:
                     self.messages.put(("status", "End of video" if is_file else "Source disconnected"))
                     break
-                detections = model.predict(frame[:, :, ::-1].copy(), threshold=THRESHOLD,
-                                           include_source_image=False)
-                draw_detections(frame, detections, self.fov)
+                with slot_lock:
+                    slot[0] = frame.copy()
+                    new_frame.set()
+                    detections = result.get("detections")
+                    detect_fps = result.get("fps", 0.0)
+                if detections is not None:
+                    draw_detections(frame, detections, self.fov)
                 if server is not None:
                     try:
                         server.send_frame(frame)
@@ -659,20 +715,27 @@ class DetectorApp(tk.Tk):
                     self.latest_frame = frame
                 now = time.perf_counter()
                 inst = 1.0 / max(now - last, 1e-6)
-                smooth_fps = inst if smooth_fps == 0 else smooth_fps * 0.9 + inst * 0.1
+                video_fps = inst if video_fps == 0 else video_fps * 0.9 + inst * 0.1
                 last = now
-                fps_line = f"{smooth_fps:.1f} FPS"
+                fps_line = f"Video {video_fps:.1f} FPS | Detect {detect_fps:.1f} FPS"
                 if server is not None:
                     fps_line = f"Viewers: {server.viewers()} | " + fps_line
                 self.messages.put(("fps", fps_line))
-                wait = frame_time - (time.perf_counter() - t0)
-                if wait > 0:
-                    time.sleep(wait)
+                frames += 1
+                if frame_time > 0:
+                    wait = start + frames * frame_time - time.perf_counter()
+                    if wait > 0:
+                        time.sleep(wait)
+                    elif wait < -1.0:
+                        start = time.perf_counter() - frames * frame_time
             else:
-                self.messages.put(("status", "Stopped"))
+                self.messages.put(("status", result.get("error", "Stopped")))
         except Exception as exc:
             self.messages.put(("status", f"Error: {exc}"))
         finally:
+            finished.set()
+            if detector is not None:
+                detector.join(timeout=5)
             if cap is not None:
                 cap.release()
             if server is not None:

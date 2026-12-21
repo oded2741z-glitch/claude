@@ -976,6 +976,8 @@ def style(name):
         return dict(kind="body", px=clamp(1.9 * v, 11, 16), ls=0.0, lh=1.55, maxch=60, color=PHOSPHOR, eff=None, balance=False)
     if name == "warn":
         return dict(kind="display", px=clamp(2.6 * v, 14, 24), ls=0.08, lh=1.55, maxch=60, color=BLOOD, eff=None, balance=False)
+    if name == "alert":
+        return dict(kind="display", px=clamp(4.2 * v, 20, 42), ls=0.1, lh=None, maxch=None, color=BLOOD, eff=("glow", BLOOD, 0.4, 10), balance=True)
     if name == "story":
         return dict(kind="display", px=clamp(3.1 * v, 15, 32), ls=0.05, lh=1.2, maxch=56, color=PHOSPHOR, eff=SHADOW, balance=False)
     if name == "label":
@@ -3195,7 +3197,7 @@ def exit_row():
 def show_gate():
     show_panel([
         Text("NOBODY CAME", "h1"),
-        Text("PHOTOSENSITIVITY WARNING", "warn", glitch=False),
+        Text("PHOTOSENSITIVITY WARNING", "alert", glitch=False),
         Text("This game contains flashing lights, flickering screen effects, rapid image changes and sudden jumpscares. "
              "A very small percentage of people may experience seizures when exposed to such visual patterns. "
              "If you or anyone in your family has a history of epilepsy or seizures, consult a doctor before playing. "

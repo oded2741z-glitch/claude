@@ -3128,7 +3128,7 @@ def show_demo_intro():
                "Wear headphones and turn the volume up.",
                "Hold SPACE or the mouse button to walk.",
                "When he turns around, do not move."]),
-        Text("CONTAINS LOUD SOUNDS AND SUDDEN FRIGHTENING IMAGES", "warn"),
+        Text("CONTAINS FLASHING LIGHTS, LOUD SOUNDS AND SUDDEN FRIGHTENING IMAGES", "warn"),
         Row([Button("PLAY DEMO", start_demo)], glitch=False),
         exit_row(),
     ])
@@ -3175,7 +3175,7 @@ def show_intro():
                "Wear headphones and turn the volume up.",
                "Answer honestly. Do what you are asked.",
                "Do not look away from the screen."]),
-        Text("CONTAINS LOUD SOUNDS AND SUDDEN FRIGHTENING IMAGES", "warn"),
+        Text("CONTAINS FLASHING LIGHTS, LOUD SOUNDS AND SUDDEN FRIGHTENING IMAGES", "warn"),
         main_row,
         exit_row(),
     ] + ([] if RELEASE else [Row(picks, glitch=False)]) + [
@@ -3195,6 +3195,12 @@ def exit_row():
 def show_gate():
     show_panel([
         Text("NOBODY CAME", "h1"),
+        Text("PHOTOSENSITIVITY WARNING", "warn", glitch=False),
+        Text("This game contains flashing lights, flickering screen effects, rapid image changes and sudden jumpscares. "
+             "A very small percentage of people may experience seizures when exposed to such visual patterns. "
+             "If you or anyone in your family has a history of epilepsy or seizures, consult a doctor before playing. "
+             "Stop playing immediately if you feel dizzy, have blurred vision, eye or muscle twitches, or any discomfort.",
+             color=DIM, glitch=False),
         Text("PUT ON HEADPHONES. THIS PROGRAM USES SOUND.", "warn"),
         Row([Button("CLICK TO ENTER")], glitch=False),
         exit_row(),

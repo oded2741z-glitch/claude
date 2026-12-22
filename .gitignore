@@ -1,0 +1,7 @@
+build_env/
+build/
+dist/
+*.spec
+*.pth
+__pycache__/
+settings.ini

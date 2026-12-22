@@ -26,6 +26,23 @@ if sys.stdout is None:
 if sys.stderr is None:
     sys.stderr = open(os.devnull, "w")
 
+if getattr(sys, "frozen", False):
+    import types
+
+    os.environ["TORCHDYNAMO_DISABLE"] = "1"
+
+    class _DummyModule(types.ModuleType):
+        __all__ = []
+
+        def __getattr__(self, name):
+            if name.startswith("__") and name.endswith("__"):
+                raise AttributeError(name)
+            sub = _DummyModule(f"{self.__name__}.{name}")
+            setattr(self, name, sub)
+            return sub
+
+    sys.modules.setdefault("torch._numpy", _DummyModule("torch._numpy"))
+
 import cv2
 from PIL import Image, ImageTk
 

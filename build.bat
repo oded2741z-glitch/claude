@@ -31,6 +31,9 @@ echo Installing other packages...
 echo Building...
 "%VPY%" -m PyInstaller --noconfirm --clean --windowed --icon NONE --name "RF-DETR Detector" --collect-all rfdetr --collect-all supervision --collect-all torchvision --collect-submodules av --hidden-import PIL._tkinter_finder rfdetr_detector.py || goto :fail
 
+echo Copying CUDA DLLs...
+"%VPY%" -c "import glob, os, shutil, sysconfig; src = os.path.join(sysconfig.get_paths()['purelib'], 'nvidia'); dst = os.path.join('dist', 'RF-DETR Detector', '_internal', 'torch', 'lib'); files = glob.glob(os.path.join(src, '**', '*.dll'), recursive=True); [shutil.copy2(f, dst) for f in files]; print('Copied', len(files), 'CUDA DLLs')" || goto :fail
+
 if exist "rf-detr-medium.pth" copy /y "rf-detr-medium.pth" "dist\RF-DETR Detector\" >nul
 
 echo.

@@ -4,7 +4,7 @@
 
 ## מה הקיוסק עושה
 
-- **בהדלקה:** הטאבלט נכנס לבד למשתמש `kiosk`, ו-Chromium פותח במסך מלא אתר מהרשת המקומית.
+- **בהדלקה:** הטאבלט נכנס לבד למשתמש `kiosk`, ו-Google Chrome פותח במסך מלא אתר מהרשת המקומית.
 - **אם הדפדפן נסגר או קורס,** הוא עולה מחדש אחרי 2 שניות.
 - **הקלטה:** המסך מוקלט כל הזמן, והקלטות ישנות נמחקות לבד.
 - **שליטה מרחוק:** אפשר לצפות במסך ולשלוט בו ממחשב אחר עם TigerVNC.
@@ -42,11 +42,13 @@ sudo bash download.sh
 sudo bash download.sh --clean
 ```
 
-אם ההורדה נכשלת כל פעם על snap, בודקים את החיבור לשרת של snap:
+אם ההורדה נכשלת כל פעם על Chrome, בודקים שאפשר להוריד אותו מ-Google:
 
 ```bash
-snap download hello-world
+wget -O /tmp/chrome-test.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
 ```
+
+**לפני התקנה בטאבלט:** מעדכנים קודם את Ubuntu בטאבלט (`update_offline.sh`, או `apt upgrade` עם אינטרנט). Chrome משתמש בספריות של המערכת, ועדכון חלקי שלהן עלול למנוע מהמסך הגרפי לעלות.
 
 ## שלב 2: התקנה בטאבלט
 
@@ -232,7 +234,7 @@ sudo systemctl stop kiosk-test
 | `/usr/local/bin/kiosk-corner` | השירות של הפינה, A1 והתאורה |
 | `/usr/local/bin/kiosk-recordings-cleanup` | מחיקת הקלטות ישנות |
 | `/etc/gdm3/custom.conf` | הגדרת ההתחברות האוטומטית |
-| `/etc/chromium-browser/policies/managed/kiosk.json` | נעילות הדפדפן |
+| `/etc/opt/chrome/policies/managed/kiosk.json` | נעילות הדפדפן |
 | `/var/log/kiosk-setup.log` | יומן ההתקנה |
 
 ## ביטול הקיוסק

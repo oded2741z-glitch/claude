@@ -10,20 +10,20 @@
 ## קבצים במאגר
 | קובץ | תפקיד |
 |---|---|
-| `download.sh` | במחשב עם אינטרנט: מוריד לקיוסק (Chromium snap, unclutter, evtest, ffmpeg, x11vnc, vlc, onboard, gir1.2-atspi-2.0) ל-`kiosk-offline/`. ממשיך מאיפה שנעצר, ניסיונות חוזרים, רק amd64 |
+| `download.sh` | במחשב עם אינטרנט: מוריד לקיוסק (Google Chrome deb מ-Google + התלויות שלו, unclutter, evtest, ffmpeg, x11vnc, vlc, onboard, gir1.2-atspi-2.0) ל-`kiosk-offline/`. ממשיך מאיפה שנעצר, ניסיונות חוזרים, רק amd64 |
 | `setup.sh` | בטאבלט: מתקין את הקיוסק. `sudo bash setup.sh <URL>` |
 | `setup_explained.sh` | אותו קוד כמו `setup.sh` עם הסברים בעברית. חייב להישאר זהה בקוד |
 | `download_update.sh` | במחשב עם אינטרנט: מוריד עדכון של Ubuntu + `ubuntu-desktop` + `gdm3` ל-`ubuntu-update/` |
 | `update_offline.sh` | בטאבלט: מעדכן מ-`ubuntu-update/` בלי להסיר חבילות (`--no-remove`), ומגדיר `graphical.target` |
 | `test_server.py` | שרת בדיקה על port 8000 עם מונה טעינות (לבדיקת רענון ב-A1) |
 | `KIOSK_GUIDE.md` | מדריך משתמש בעברית |
-| `backup/`, `backup/v2/`, `backup/Chrome +/` | גרסאות שמורות. v2 = הגרסה הנוכחית (Chromium). "Chrome +" = ניסיון עם Chrome שנזנח |
+| `backup/`, `backup/v2/`, `backup/v3/`, `backup/Chrome +/` | גרסאות שמורות. v3 = Chrome עם כל התיקונים, onboard ו-VLC (המצב לפני המעבר ל-Chrome). "Chrome +" = הניסיון הראשון עם Chrome |
 
 ## איך הקיוסק עובד (setup.sh)
 - GDM עם התחברות אוטומטית ל-`kiosk`, לסשן X בשם Kiosk (`/usr/share/xsessions/kiosk.desktop` → `/usr/local/bin/kiosk-session`).
-- `kiosk-session`: מכבה שומר מסך, מריץ unclutter, הקלטת ffmpeg בלולאה, x11vnc בלולאה, ו-Chromium `--kiosk` בלולאה. גודל החלון לפי `xrandr`, כי אין מנהל חלונות.
-- תמונת פתיחה: אם יש `splash.png` ליד `setup.sh`, הוא מועתק ל-`/home/kiosk/kiosk-splash/` עם `splash.html`. בעליית הקיוסק Chromium פותח את הדף (התמונה מתוחה למסך מלא), ואחרי 30 שניות עובר לכתובת שאחרי `#`. אחרי קריסה של Chromium: ישר לאתר.
-- מקלדת וירטואלית: Onboard ב-`kiosk-session`, בלולאה. קופצת אוטומטית בשדה טקסט (auto-show דרך at-spi, ולכן Chromium רץ עם `--force-renderer-accessibility`, וגם `gir1.2-atspi-2.0` נדרש). צמודה לתחתית ברוחב מלא. שפה: אנגלית בלבד (`setxkbmap -layout us`). עברית (מקלדת וגופנים) נדחתה בינתיים: `culmus` לא ירד במחשב ההורדה, הסיבה לא ידועה. ההגדרות ב-gsettings של kiosk בכל עלייה. **עוד לא נבדק בטאבלט.**
+- `kiosk-session`: מכבה שומר מסך, מריץ unclutter, הקלטת ffmpeg בלולאה, x11vnc בלולאה, ו-Google Chrome `--kiosk` (`/usr/bin/google-chrome-stable`) בלולאה. גודל החלון לפי `xrandr`, כי אין מנהל חלונות.
+- תמונת פתיחה: אם יש `splash.png` ליד `setup.sh`, הוא מועתק ל-`/home/kiosk/kiosk-splash/` עם `splash.html`. בעליית הקיוסק Chrome פותח את הדף (התמונה מתוחה למסך מלא), ואחרי 30 שניות עובר לכתובת שאחרי `#`. אחרי קריסה של Chrome: ישר לאתר.
+- מקלדת וירטואלית: Onboard ב-`kiosk-session`, בלולאה. קופצת אוטומטית בשדה טקסט (auto-show דרך at-spi, ולכן Chrome רץ עם `--force-renderer-accessibility`, וגם `gir1.2-atspi-2.0` נדרש). צמודה לתחתית ברוחב מלא. שפה: אנגלית בלבד (`setxkbmap -layout us`). עברית (מקלדת וגופנים) נדחתה בינתיים: `culmus` לא ירד במחשב ההורדה, הסיבה לא ידועה. ההגדרות ב-gsettings של kiosk בכל עלייה. **עוד לא נבדק בטאבלט.**
 - VLC מותקן לצפייה בהקלטות בתור `user`.
 - הכתובת נשמרת ב-`/etc/kiosk/url`. סיסמת VNC ב-`/etc/kiosk/vncpasswd`.
 - שירות `kiosk-corner` (Python, root, קורא מ-`/dev/input`), פועל רק כשהקיוסק פעיל:
@@ -32,7 +32,7 @@
   - KEY_BRIGHTNESSUP/DOWN: שינוי של 10%, מינימום 5%. כותב ל-`/sys/class/backlight`, בסדר העדיפות firmware, platform, raw.
 - הקלטה: `/var/kiosk-recordings`, חצי רזולוציה, 5fps, קבצי MKV של 6 שעות. timer מוחק קבצים ישנים מעל 70% מהדיסק, או כשנשארים פחות מ-2GB פנויים.
 - VNC: x11vnc, port 5900, צפייה ושליטה. נבדק עם TigerVNC ועובד.
-- נעילות Chromium: `/etc/chromium-browser/policies/managed/kiosk.json`. ב-Xorg: DontVTSwitch ו-DontZap.
+- נעילות Chrome: `/etc/opt/chrome/policies/managed/kiosk.json`. ב-Xorg: DontVTSwitch ו-DontZap.
 - מקלדת על המסך מופעלת במסך ההתחברות דרך dconf.
 
 ## היסטוריה חשובה
@@ -52,3 +52,9 @@
 - רק מה שביקש, ולא לשבור דברים שעובדים.
 - "שמור גירסה X": להעתיק את הקבצים הנוכחיים ל-`backup/X/`.
 - כל שינוי: commit ו-push לענף `claude/dazzling-hypatia-kbyrxu`.
+
+## מעבר ל-Chrome (הגרסה הנוכחית)
+- הקבצים הראשיים עברו מ-Chromium snap ל-Google Chrome deb. Chromium שמור ב-`backup/v3/`.
+- `download.sh`: מוריד את Chrome מ-Google (ממשיך אם כבר ירד, ניסיונות חוזרים), קורא את התלויות שלו, ובוחר בכל קבוצת חלופות את הראשונה שקיימת (או את מי שמספק חבילה וירטואלית).
+- `setup.sh`: אין יותר שלב snaps (9 שלבים). נעילות ב-`/etc/opt/chrome/policies/managed`, עם `PrivacySandboxPromptEnabled` ו-`DefaultBrowserSettingEnabled`. דגל `--no-default-browser-check`.
+- **סיכון ידוע:** בניסיון הראשון עם Chrome המסך הגרפי לא עלה, כנראה בגלל עדכון חלקי של ספריות. לכן מעדכנים את הטאבלט לפני התקנת הקיוסק. **עוד לא נבדק בטאבלט.**

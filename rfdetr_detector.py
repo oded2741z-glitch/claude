@@ -9,6 +9,7 @@ import struct
 import sys
 import threading
 import time
+import traceback
 import tkinter as tk
 from fractions import Fraction
 from tkinter import filedialog
@@ -50,6 +51,16 @@ LABEL_BG = (18, 18, 18)
 RTP_PT = 96
 RTP_MAX_PAYLOAD = 1400
 RTSP_MAX_WIDTH = 1280
+
+
+def log_error(title):
+    try:
+        with open(os.path.join(APP_DIR, "error.log"), "a", encoding="utf-8") as f:
+            f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {title}\n")
+            f.write(traceback.format_exc())
+            f.write("\n")
+    except OSError:
+        pass
 
 
 def estimate_distance(real_height, box_height, frame_width, fov_deg):
@@ -660,8 +671,9 @@ class DetectorApp(tk.Tk):
                         prev = result.get("fps", 0.0)
                         result["fps"] = inst if prev == 0 else prev * 0.8 + inst * 0.2
         except Exception as exc:
+            log_error("Detection")
             with slot_lock:
-                result["error"] = f"Detection error: {exc}"
+                result["error"] = f"Detection error: {exc} (see error.log)"
             self.stop_event.set()
 
     def run(self, source, is_file, out_port):
@@ -739,7 +751,8 @@ class DetectorApp(tk.Tk):
             else:
                 self.messages.put(("status", result.get("error", "Stopped")))
         except Exception as exc:
-            self.messages.put(("status", f"Error: {exc}"))
+            log_error("Run")
+            self.messages.put(("status", f"Error: {exc} (see error.log)"))
         finally:
             finished.set()
             if detector is not None:

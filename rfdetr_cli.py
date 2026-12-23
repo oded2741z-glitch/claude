@@ -11,16 +11,52 @@ import struct
 import sys
 import threading
 import time
+import traceback
 from fractions import Fraction
 from urllib.parse import urlparse
 
 os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
-APP_DIR = os.path.dirname(os.path.abspath(__file__))
+if getattr(sys, "frozen", False):
+    APP_DIR = os.path.dirname(os.path.abspath(sys.executable))
+else:
+    APP_DIR = os.path.dirname(os.path.abspath(__file__))
+
+for _name in ("stdout", "stderr"):
+    if getattr(sys, _name) is None:
+        setattr(sys, _name, open(os.devnull, "w"))
+
 os.environ["RF_HOME"] = APP_DIR
+
+if getattr(sys, "frozen", False):
+    import types
+
+    os.environ["TORCHDYNAMO_DISABLE"] = "1"
+
+    class _DummyModule(types.ModuleType):
+        __all__ = []
+
+        def __getattr__(self, name):
+            if name.startswith("__") and name.endswith("__"):
+                raise AttributeError(name)
+            sub = _DummyModule(f"{self.__name__}.{name}")
+            setattr(self, name, sub)
+            return sub
+
+    sys.modules.setdefault("torch._numpy", _DummyModule("torch._numpy"))
 
 import cv2
 
 SETTINGS_PATH = os.path.join(APP_DIR, "settings.ini")
+
+
+def log_error(title):
+    try:
+        with open(os.path.join(APP_DIR, "error.log"), "a", encoding="utf-8") as f:
+            f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {title}\n")
+            f.write(traceback.format_exc())
+            f.write("\n")
+    except OSError:
+        pass
 DEFAULT_SETTINGS = """[source]
 # type: file, camera or rtsp
 type = file
@@ -529,8 +565,9 @@ def detect_loop(model, state, stop):
                     prev = state.get("fps", 0.0)
                     state["fps"] = inst if prev == 0 else prev * 0.8 + inst * 0.2
     except Exception as exc:
+        log_error("Detection")
         with state["lock"]:
-            state["error"] = f"Detection error: {exc}"
+            state["error"] = f"Detection error: {exc} (see error.log)"
         stop.set()
 
 
@@ -620,7 +657,8 @@ def main():
                     start = time.perf_counter() - frames * frame_time
         message = state.get("error", message)
     except Exception as exc:
-        message = f"Error: {exc}"
+        log_error("Run")
+        message = f"Error: {exc} (see error.log)"
     finally:
         stop.set()
         if detector is not None:

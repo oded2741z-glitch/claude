@@ -13,6 +13,8 @@ comes from a real failure. Follow it exactly instead of improvising.
 1. **Read the script's imports** and classify it:
    - **Torch app**: imports `torch`, `torchvision`, `rfdetr`, `ultralytics`, `transformers` or similar.
    - **Plain app**: everything else (tkinter, cv2, numpy, PIL, requests...).
+   - Also note whether it is a **GUI app** (tkinter window) or a **terminal app** (prints to
+     the console, reads input, stops with Ctrl+C).
 2. **Add the frozen-app header** from `templates/frozen_header.py` to the top of the script,
    right after the standard-library imports and before any third-party import. For a plain app,
    omit the torch block. Replace any `os.path.dirname(__file__)` used for data, models, config
@@ -23,6 +25,10 @@ comes from a real failure. Follow it exactly instead of improvising.
 4. **Create the build script** next to the app from the matching template:
    `templates/build_torch.bat` or `templates/build_plain.bat`.
    Fill the placeholders (see below). Write it with **CRLF** line endings.
+   For a **terminal app**: replace `--windowed` with `--console`, remove
+   `--hidden-import PIL._tkinter_finder` unless it uses `PIL.ImageTk`, name the script
+   `build_<name>.bat` if the folder already has a build.bat, and copy its config file
+   (e.g. `settings.ini`) into `dist` in `{{EXTRA_FILES}}` when it exists.
 5. **Test what can be tested** (in a Linux container, a PyInstaller build is not a Windows build):
    - Run the app from source and confirm nothing changed.
    - If PyInstaller and a display (Xvfb) are available, build with the same flags on Linux and
@@ -55,8 +61,10 @@ comes from a real failure. Follow it exactly instead of improvising.
   (`Error loading caffe2_nvrtc.dll`), and has no `torch.jit.trace`. cu126 does not support
   RTX 50 (Blackwell) cards; if Oded has one, switch to cu128 with a matching PyTorch and add
   the CUDA-DLL copy step from the "Known failures" table.
-- `--onedir --windowed --icon NONE --clean --noconfirm`. Onedir, because a one-file EXE
-  unpacks gigabytes on every start. `--icon NONE` gives no Python/PyInstaller logo.
+- `--onedir --windowed --icon NONE --clean --noconfirm` for GUI apps; `--console` instead of
+  `--windowed` for terminal apps (a windowed EXE has no console, so a terminal app would show
+  nothing). Onedir, because a one-file EXE unpacks gigabytes on every start. `--icon NONE`
+  gives no Python/PyInstaller logo.
 - Always `--hidden-import PIL._tkinter_finder` when the app uses `PIL.ImageTk`.
 - Always exclude unused heavy libraries (the list in the templates). Exclude `transformers`
   unless the app really uses it (RF-DETR windowed backbones, incl. Medium, do not).
@@ -87,4 +95,5 @@ comes from a real failure. Follow it exactly instead of improvising.
 | `Error loading caffe2_nvrtc.dll or one of its dependencies` | PyTorch >= 2.16 keeps CUDA DLLs in separate `nvidia` packages | pin 2.14.1 cu126; or after the build copy every `*.dll` under `site-packages\nvidia` into `dist\<APP>\_internal\torch\lib` |
 | crash at start of a windowed EXE when a library prints/logs | `sys.stdout`/`sys.stderr` are `None` | stdout/stderr lines of `frozen_header.py` |
 | model downloaded to a temp folder, re-downloaded each run | path based on `__file__` | use `APP_DIR` (`sys.executable` folder when frozen) |
+| terminal EXE opens and shows nothing / closes silently | built with `--windowed` | `--console` for terminal apps |
 | `torch.jit.trace` missing / TorchScript optimization fails | removed in new PyTorch, or dynamo disabled | wrap optimization in try/except with a plain-model fallback |

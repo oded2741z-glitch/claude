@@ -62,6 +62,8 @@ CLASSES = {
     8: ("Truck", 3.0),
 }
 THRESHOLD = 0.5
+PERSON_IDS = {1}
+VEHICLE_IDS = {3, 4, 6, 8}
 BOX_PERSON = (255, 255, 255)
 BOX_VEHICLE = (0, 102, 255)
 LABEL_BG = (18, 18, 18)
@@ -87,13 +89,13 @@ def estimate_distance(real_height, box_height, frame_width, fov_deg):
     return real_height * focal / box_height
 
 
-def draw_detections(frame, detections, fov_deg):
+def draw_detections(frame, detections, fov_deg, allowed=None):
     h, w = frame.shape[:2]
     scale = max(0.5, w / 1280.0)
     thick = max(1, int(round(2 * scale)))
     for (x1, y1, x2, y2), cid in zip(detections.xyxy, detections.class_id):
         cid = int(cid)
-        if cid not in CLASSES:
+        if cid not in CLASSES or (allowed is not None and cid not in allowed):
             continue
         name, real_h = CLASSES[cid]
         x1, y1, x2, y2 = int(x1), int(y1), int(x2), int(y2)
@@ -478,6 +480,9 @@ class DetectorApp(tk.Tk):
         self.every_var = tk.StringVar(value="0")
         self.device_choice = tk.StringVar(value="Auto")
         self.out_enabled = tk.BooleanVar(value=False)
+        self.vehicles_var = tk.BooleanVar(value=True)
+        self.people_var = tk.BooleanVar(value=True)
+        self.allowed = PERSON_IDS | VEHICLE_IDS
         self.out_port = tk.StringVar(value="8554")
         self.status = tk.StringVar(value="Ready")
         self.fps_text = tk.StringVar(value="")
@@ -485,6 +490,8 @@ class DetectorApp(tk.Tk):
         self.build_ui()
         self.fov_var.trace_add("write", self.on_fov_change)
         self.every_var.trace_add("write", self.on_every_change)
+        self.vehicles_var.trace_add("write", self.on_classes_change)
+        self.people_var.trace_add("write", self.on_classes_change)
         self.source_kind.trace_add("write", self.on_source_kind)
         self.protocol("WM_DELETE_WINDOW", self.quit_app)
         self.dark_title_bar()
@@ -544,10 +551,16 @@ class DetectorApp(tk.Tk):
                            bg=BAR, fg=TEXT, selectcolor=CONTROL, activebackground=BAR,
                            activeforeground=ACCENT, highlightthickness=0, bd=0,
                            cursor="hand2").pack(side="left", padx=4)
-        self.source_entry = self.entry(src, self.source_value, 60)
+        self.source_entry = self.entry(src, self.source_value, 30)
         self.source_entry.pack(side="left", padx=8, fill="x", expand=True, ipady=3)
         self.browse_btn = self.button(src, "Browse", self.browse)
         self.browse_btn.pack(side="left")
+        self.label(src, "Detect").pack(side="left", padx=(20, 4))
+        for text, var in (("Vehicles", self.vehicles_var), ("People", self.people_var)):
+            tk.Checkbutton(src, text=text, variable=var,
+                           bg=BAR, fg=TEXT, selectcolor=CONTROL, activebackground=BAR,
+                           activeforeground=ACCENT, highlightthickness=0, bd=0,
+                           cursor="hand2").pack(side="left", padx=4)
 
         opts = tk.Frame(self, bg=BAR)
         opts.pack(fill="x", padx=10, pady=4)
@@ -617,6 +630,14 @@ class DetectorApp(tk.Tk):
             self.fov_entry.config(fg=TEXT)
         else:
             self.fov_entry.config(fg=DANGER)
+
+    def on_classes_change(self, *_):
+        allowed = set()
+        if self.vehicles_var.get():
+            allowed |= VEHICLE_IDS
+        if self.people_var.get():
+            allowed |= PERSON_IDS
+        self.allowed = allowed
 
     def on_every_change(self, *_):
         text = self.every_var.get().strip()
@@ -781,9 +802,17 @@ class DetectorApp(tk.Tk):
                 if not ok:
                     self.messages.put(("status", "End of video" if is_file else "Source disconnected"))
                     break
+                allowed = self.allowed
+                if not allowed:
+                    with slot_lock:
+                        slot[0] = None
+                        new_frame.clear()
+                        result.pop("detections", None)
+                        result.pop("time", None)
+                        result["fps"] = 0.0
                 every = self.detect_every
-                sync = every > 0 and frames % every == 0
-                if every == 0 or sync:
+                sync = bool(allowed) and every > 0 and frames % every == 0
+                if allowed and (every == 0 or sync):
                     with slot_lock:
                         slot[0] = (frames, frame.copy())
                         new_frame.set()
@@ -799,8 +828,8 @@ class DetectorApp(tk.Tk):
                 with slot_lock:
                     detections = result.get("detections")
                     detect_fps = result.get("fps", 0.0)
-                if detections is not None:
-                    draw_detections(frame, detections, self.fov)
+                if detections is not None and allowed:
+                    draw_detections(frame, detections, self.fov, allowed)
                 if server is not None:
                     try:
                         server.send_frame(frame)
@@ -814,7 +843,8 @@ class DetectorApp(tk.Tk):
                 inst = 1.0 / max(now - last, 1e-6)
                 video_fps = inst if video_fps == 0 else video_fps * 0.9 + inst * 0.1
                 last = now
-                fps_line = f"Video {video_fps:.1f} FPS | Detect {detect_fps:.1f} FPS"
+                detect_text = f"{detect_fps:.1f} FPS" if allowed else "off"
+                fps_line = f"Video {video_fps:.1f} FPS | Detect {detect_text}"
                 if server is not None:
                     fps_line = f"Viewers: {server.viewers()} | " + fps_line
                 self.messages.put(("fps", fps_line))

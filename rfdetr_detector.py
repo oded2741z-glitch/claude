@@ -456,7 +456,7 @@ class DetectorApp(tk.Tk):
         self.title("RF-DETR Detector")
         self.configure(bg=BAR)
         self.geometry("1100x760")
-        self.minsize(800, 560)
+        self.minsize(1080, 560)
         self.blank_icon = tk.PhotoImage(width=16, height=16)
         self.iconphoto(True, self.blank_icon)
 
@@ -469,11 +469,14 @@ class DetectorApp(tk.Tk):
         self.latest_frame = None
         self.messages = queue.Queue()
         self.fov = 60.0
+        self.detect_every = 0
         self.photo = None
 
         self.source_kind = tk.StringVar(value="file")
         self.source_value = tk.StringVar(value="")
         self.fov_var = tk.StringVar(value="60")
+        self.every_var = tk.StringVar(value="0")
+        self.device_choice = tk.StringVar(value="Auto")
         self.out_enabled = tk.BooleanVar(value=False)
         self.out_port = tk.StringVar(value="8554")
         self.status = tk.StringVar(value="Ready")
@@ -481,10 +484,20 @@ class DetectorApp(tk.Tk):
 
         self.build_ui()
         self.fov_var.trace_add("write", self.on_fov_change)
+        self.every_var.trace_add("write", self.on_every_change)
         self.source_kind.trace_add("write", self.on_source_kind)
         self.protocol("WM_DELETE_WINDOW", self.quit_app)
         self.dark_title_bar()
         self.after(30, self.refresh)
+        threading.Thread(target=self.check_gpu, daemon=True).start()
+
+    def check_gpu(self):
+        try:
+            import torch
+            available = bool(torch.cuda.is_available())
+        except Exception:
+            available = False
+        self.messages.put(("gpu", available))
 
     def dark_title_bar(self):
         if sys.platform != "win32":
@@ -541,6 +554,19 @@ class DetectorApp(tk.Tk):
         self.label(opts, "Camera FOV (°)").pack(side="left")
         self.fov_entry = self.entry(opts, self.fov_var, 6)
         self.fov_entry.pack(side="left", padx=(6, 20), ipady=3)
+        self.label(opts, "Detect every N frames (0 = Auto)").pack(side="left")
+        self.every_entry = self.entry(opts, self.every_var, 4)
+        self.every_entry.pack(side="left", padx=(6, 20), ipady=3)
+        self.label(opts, "Device").pack(side="left")
+        self.device_menu = tk.OptionMenu(opts, self.device_choice, "Auto", "CPU", "GPU")
+        self.device_menu.config(bg=CONTROL, fg=TEXT, activebackground=CONTROL,
+                                activeforeground=ACCENT, disabledforeground=MUTED,
+                                relief="flat", bd=0, highlightthickness=1,
+                                highlightbackground=BAR, width=5, cursor="hand2")
+        self.device_menu["menu"].config(bg=CONTROL, fg=TEXT, activebackground=BAR,
+                                        activeforeground=ACCENT, disabledforeground=MUTED, bd=0)
+        self.device_menu["menu"].entryconfig("GPU", state="disabled")
+        self.device_menu.pack(side="left", padx=(6, 20))
         tk.Checkbutton(opts, text="RTSP output", variable=self.out_enabled,
                        bg=BAR, fg=TEXT, selectcolor=CONTROL, activebackground=BAR,
                        activeforeground=ACCENT, highlightthickness=0, bd=0,
@@ -592,6 +618,14 @@ class DetectorApp(tk.Tk):
         else:
             self.fov_entry.config(fg=DANGER)
 
+    def on_every_change(self, *_):
+        text = self.every_var.get().strip()
+        if text.isdigit() and int(text) <= 1000:
+            self.detect_every = int(text)
+            self.every_entry.config(fg=TEXT)
+        else:
+            self.every_entry.config(fg=DANGER)
+
     def browse(self):
         path = filedialog.askopenfilename(
             title="Open video",
@@ -620,6 +654,7 @@ class DetectorApp(tk.Tk):
         self.stop_btn.config(state="normal" if running else "disabled")
         self.source_entry.config(state=state)
         self.out_entry.config(state=state)
+        self.device_menu.config(state=state)
         self.browse_btn.config(state="normal" if not running and self.source_kind.get() == "file"
                                else "disabled")
 
@@ -636,9 +671,10 @@ class DetectorApp(tk.Tk):
                 self.status.set("RTSP port must be a number between 1 and 65535")
                 return
             out_port = int(port_text)
+        device = {"CPU": "cpu", "GPU": "cuda"}.get(self.device_choice.get())
         self.stop_event.clear()
         self.set_running(True)
-        self.worker = threading.Thread(target=self.run, args=(source, is_file, out_port),
+        self.worker = threading.Thread(target=self.run, args=(source, is_file, out_port, device),
                                        daemon=True)
         self.worker.start()
 
@@ -646,12 +682,18 @@ class DetectorApp(tk.Tk):
         self.stop_event.set()
         self.status.set("Stopping...")
 
-    def load_model(self):
+    def load_model(self, device=None):
+        import torch
+        if device is None:
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+        if self.model is not None and self.device != device:
+            self.model = None
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
         if self.model is None:
             self.messages.put(("status", "Loading RF-DETR model..."))
-            import torch
             from rfdetr import RFDETRMedium
-            self.device = "cuda" if torch.cuda.is_available() else "cpu"
+            self.device = device
             base = RFDETRMedium(device=self.device)
             self.messages.put(("status", "Optimizing model for inference..."))
             self.model = base
@@ -665,35 +707,38 @@ class DetectorApp(tk.Tk):
                     continue
         return self.model
 
-    def detect_loop(self, model, slot, slot_lock, new_frame, finished, result):
+    def detect_loop(self, model, slot, slot_lock, new_frame, detected, finished, result):
         try:
             while not finished.is_set():
                 if not new_frame.wait(0.2):
                     continue
                 with slot_lock:
-                    frame = slot[0]
+                    item = slot[0]
                     slot[0] = None
                     new_frame.clear()
-                if frame is None:
+                if item is None:
                     continue
+                seq, frame = item
                 detections = model.predict(frame[:, :, ::-1].copy(), threshold=THRESHOLD,
                                            include_source_image=False)
                 now = time.perf_counter()
                 with slot_lock:
                     result["detections"] = detections
+                    result["seq"] = seq
                     last = result.get("time")
                     result["time"] = now
                     if last is not None:
                         inst = 1.0 / max(now - last, 1e-6)
                         prev = result.get("fps", 0.0)
                         result["fps"] = inst if prev == 0 else prev * 0.8 + inst * 0.2
+                detected.set()
         except Exception as exc:
             log_error("Detection")
             with slot_lock:
                 result["error"] = f"Detection error: {exc} (see error.log)"
             self.stop_event.set()
 
-    def run(self, source, is_file, out_port):
+    def run(self, source, is_file, out_port, device):
         cap = None
         server = None
         finished = threading.Event()
@@ -704,7 +749,7 @@ class DetectorApp(tk.Tk):
                     server = RtspServer(out_port)
                 except OSError as exc:
                     raise RuntimeError(f"Cannot open RTSP port {out_port}: {exc}")
-            model = self.load_model()
+            model = self.load_model(device)
             self.messages.put(("status", "Opening source..."))
             cap = cv2.VideoCapture(source, cv2.CAP_FFMPEG) if isinstance(source, str) \
                 else cv2.VideoCapture(source)
@@ -720,9 +765,11 @@ class DetectorApp(tk.Tk):
             slot = [None]
             slot_lock = threading.Lock()
             new_frame = threading.Event()
+            detected = threading.Event()
             result = {}
             detector = threading.Thread(target=self.detect_loop,
-                                        args=(model, slot, slot_lock, new_frame, finished, result),
+                                        args=(model, slot, slot_lock, new_frame, detected,
+                                              finished, result),
                                         daemon=True)
             detector.start()
             start = time.perf_counter()
@@ -734,9 +781,22 @@ class DetectorApp(tk.Tk):
                 if not ok:
                     self.messages.put(("status", "End of video" if is_file else "Source disconnected"))
                     break
+                every = self.detect_every
+                sync = every > 0 and frames % every == 0
+                if every == 0 or sync:
+                    with slot_lock:
+                        slot[0] = (frames, frame.copy())
+                        new_frame.set()
+                if sync:
+                    wait_start = time.perf_counter()
+                    while not self.stop_event.is_set() and detector.is_alive():
+                        with slot_lock:
+                            if result.get("seq", -1) >= frames:
+                                break
+                        detected.wait(0.1)
+                        detected.clear()
+                    start += time.perf_counter() - wait_start
                 with slot_lock:
-                    slot[0] = frame.copy()
-                    new_frame.set()
                     detections = result.get("detections")
                     detect_fps = result.get("fps", 0.0)
                 if detections is not None:
@@ -790,6 +850,8 @@ class DetectorApp(tk.Tk):
                 self.status.set(value)
             elif kind == "fps":
                 self.fps_text.set(value)
+            elif kind == "gpu":
+                self.device_menu["menu"].entryconfig("GPU", state="normal" if value else "disabled")
             elif kind == "done":
                 self.set_running(False)
                 self.fps_text.set("")

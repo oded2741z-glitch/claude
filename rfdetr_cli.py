@@ -67,6 +67,13 @@ url = rtsp://192.168.1.50:554/stream1
 [detection]
 # horizontal field of view of the camera, in degrees (10-170)
 fov = 60
+# 0 = auto (as fast as possible), 1 = every frame, N = every N frames
+detect_every = 0
+# auto, cpu or gpu
+device = auto
+# what to detect: yes or no
+vehicles = yes
+people = yes
 
 [rtsp]
 # stream the annotated video: rtsp://<this computer>:<port>/live
@@ -82,6 +89,8 @@ CLASSES = {
     8: ("Truck", 3.0),
 }
 THRESHOLD = 0.5
+PERSON_IDS = {1}
+VEHICLE_IDS = {3, 4, 6, 8}
 BOX_PERSON = (255, 255, 255)
 BOX_VEHICLE = (0, 102, 255)
 LABEL_BG = (18, 18, 18)
@@ -97,13 +106,13 @@ def estimate_distance(real_height, box_height, frame_width, fov_deg):
     return real_height * focal / box_height
 
 
-def draw_detections(frame, detections, fov_deg):
+def draw_detections(frame, detections, fov_deg, allowed=None):
     h, w = frame.shape[:2]
     scale = max(0.5, w / 1280.0)
     thick = max(1, int(round(2 * scale)))
     for (x1, y1, x2, y2), cid in zip(detections.xyxy, detections.class_id):
         cid = int(cid)
-        if cid not in CLASSES:
+        if cid not in CLASSES or (allowed is not None and cid not in allowed):
             continue
         name, real_h = CLASSES[cid]
         x1, y1, x2, y2 = int(x1), int(y1), int(x2), int(y2)
@@ -500,6 +509,20 @@ def load_settings():
         raise SettingsError("[detection] fov must be a number")
     if not 10 <= fov <= 170:
         raise SettingsError("[detection] fov must be between 10 and 170")
+    value = cfg.get("detection", "detect_every", fallback="0").strip()
+    if not value.isdigit() or int(value) > 1000:
+        raise SettingsError("[detection] detect_every must be a number between 0 and 1000")
+    every = int(value)
+    device = cfg.get("detection", "device", fallback="auto").strip().lower()
+    if device not in ("auto", "cpu", "gpu"):
+        raise SettingsError("[detection] device must be auto, cpu or gpu")
+    allowed = set()
+    for key, ids in (("vehicles", VEHICLE_IDS), ("people", PERSON_IDS)):
+        try:
+            if cfg.getboolean("detection", key, fallback=True):
+                allowed |= ids
+        except ValueError:
+            raise SettingsError(f"[detection] {key} must be yes or no")
     try:
         enabled = cfg.getboolean("rtsp", "enabled", fallback=False)
     except ValueError:
@@ -510,14 +533,17 @@ def load_settings():
         if not value.isdigit() or not 1 <= int(value) <= 65535:
             raise SettingsError("[rtsp] port must be a number between 1 and 65535")
         port = int(value)
-    return source, is_file, fov, port
+    return source, is_file, fov, port, every, device, allowed
 
 
-def load_model():
+def load_model(choice):
     print("Loading RF-DETR model...")
     import torch
     from rfdetr import RFDETRMedium
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    has_gpu = torch.cuda.is_available()
+    if choice == "gpu" and not has_gpu:
+        raise RuntimeError("device = gpu, but no NVIDIA CUDA GPU was found")
+    device = "cuda" if (choice == "gpu" or (choice == "auto" and has_gpu)) else "cpu"
     base = RFDETRMedium(device=device)
     print("Optimizing model for inference...")
     for options in ({}, {"compile": False}):
@@ -528,11 +554,11 @@ def load_model():
     return base, device, False
 
 
-def describe(detections, frame_width, fov):
+def describe(detections, frame_width, fov, allowed):
     items = []
     for (x1, y1, x2, y2), cid in zip(detections.xyxy, detections.class_id):
         cid = int(cid)
-        if cid not in CLASSES:
+        if cid not in CLASSES or cid not in allowed:
             continue
         name, real_h = CLASSES[cid]
         dist = estimate_distance(real_h, y2 - y1, frame_width, fov)
@@ -548,22 +574,25 @@ def detect_loop(model, state, stop):
             if not state["new"].wait(0.2):
                 continue
             with state["lock"]:
-                frame = state["frame"]
+                item = state["frame"]
                 state["frame"] = None
                 state["new"].clear()
-            if frame is None:
+            if item is None:
                 continue
+            seq, frame = item
             detections = model.predict(frame[:, :, ::-1].copy(), threshold=THRESHOLD,
                                        include_source_image=False)
             now = time.perf_counter()
             with state["lock"]:
                 state["detections"] = detections
+                state["seq"] = seq
                 last = state.get("time")
                 state["time"] = now
                 if last is not None:
                     inst = 1.0 / max(now - last, 1e-6)
                     prev = state.get("fps", 0.0)
                     state["fps"] = inst if prev == 0 else prev * 0.8 + inst * 0.2
+            state["detected"].set()
     except Exception as exc:
         log_error("Detection")
         with state["lock"]:
@@ -581,7 +610,7 @@ def print_status(text):
 
 def main():
     try:
-        source, is_file, fov, port = load_settings()
+        source, is_file, fov, port, every, choice, allowed = load_settings()
     except SettingsError as exc:
         print(f"Settings error: {exc}")
         sys.exit(1)
@@ -590,7 +619,8 @@ def main():
     server = None
     cap = None
     detector = None
-    state = {"lock": threading.Lock(), "new": threading.Event(), "frame": None}
+    state = {"lock": threading.Lock(), "new": threading.Event(), "detected": threading.Event(),
+             "frame": None}
     message = "Stopped"
     try:
         if port is not None:
@@ -598,7 +628,8 @@ def main():
                 server = RtspServer(port)
             except OSError as exc:
                 raise RuntimeError(f"Cannot open RTSP port {port}: {exc}")
-        model, device, optimized = load_model()
+        if allowed:
+            model, device, optimized = load_model(choice)
         print("Opening source...")
         cap = cv2.VideoCapture(source, cv2.CAP_FFMPEG) if isinstance(source, str) \
             else cv2.VideoCapture(source)
@@ -606,13 +637,22 @@ def main():
             raise RuntimeError(f"Cannot open source: {source}")
         src_fps = cap.get(cv2.CAP_PROP_FPS)
         frame_time = 1.0 / src_fps if is_file and 1 <= src_fps <= 120 else 0.0
-        device_name = "GPU (CUDA)" if device == "cuda" else "CPU"
-        print(f"Running on {device_name}" + (" (optimized)" if optimized else ""))
+        targets = ", ".join(n for n, ids in (("Vehicles", VEHICLE_IDS), ("People", PERSON_IDS))
+                            if ids <= allowed)
+        if allowed:
+            device_name = "GPU (CUDA)" if device == "cuda" else "CPU"
+            print(f"Running on {device_name}" + (" (optimized)" if optimized else ""))
+            print(f"Detecting: {targets}")
+            short = f"{'GPU' if device == 'cuda' else 'CPU'} | {targets}"
+        else:
+            print("Detection off (vehicles = no, people = no)")
+            short = "Detection off"
         if server is not None:
             print(f"RTSP: {server.url()}")
         print("Press Ctrl+C to stop")
-        detector = threading.Thread(target=detect_loop, args=(model, state, stop), daemon=True)
-        detector.start()
+        if allowed:
+            detector = threading.Thread(target=detect_loop, args=(model, state, stop), daemon=True)
+            detector.start()
         start = time.perf_counter()
         frames = 0
         last = start
@@ -623,14 +663,26 @@ def main():
             if not ok:
                 message = "End of video" if is_file else "Source disconnected"
                 break
+            sync = bool(allowed) and every > 0 and frames % every == 0
+            if allowed and (every == 0 or sync):
+                with state["lock"]:
+                    state["frame"] = (frames, frame.copy())
+                    state["new"].set()
+            if sync:
+                wait_start = time.perf_counter()
+                while not stop.is_set() and detector.is_alive():
+                    with state["lock"]:
+                        if state.get("seq", -1) >= frames:
+                            break
+                    state["detected"].wait(0.1)
+                    state["detected"].clear()
+                start += time.perf_counter() - wait_start
             with state["lock"]:
-                state["frame"] = frame.copy()
-                state["new"].set()
                 detections = state.get("detections")
                 detect_fps = state.get("fps", 0.0)
             if server is not None:
                 if detections is not None:
-                    draw_detections(frame, detections, fov)
+                    draw_detections(frame, detections, fov, allowed)
                 try:
                     server.send_frame(frame)
                 except Exception as exc:
@@ -643,10 +695,12 @@ def main():
             last = now
             if now - last_print >= 0.5:
                 last_print = now
-                line = f"Video {video_fps:.1f} FPS | Detect {detect_fps:.1f} FPS"
+                detect_text = f"{detect_fps:.1f} FPS" if allowed else "off"
+                line = f"{short} | Video {video_fps:.1f} FPS | Detect {detect_text}"
                 if server is not None:
                     line += f" | Viewers: {server.viewers()}"
-                found = describe(detections, frame.shape[1], fov) if detections is not None else "-"
+                found = describe(detections, frame.shape[1], fov, allowed) \
+                    if detections is not None else "-"
                 print_status(f"{line} | {found}")
             frames += 1
             if frame_time > 0:

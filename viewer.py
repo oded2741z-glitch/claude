@@ -65,6 +65,32 @@ def update_config_in_file(updates):
                 f.write(f"{k}={v}\n")
     except Exception: pass
 
+def parse_index(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return -1
+
+def write_state_file(state_file, state):
+    temp_file = f"{state_file}.{os.getpid()}.tmp"
+    try:
+        with open(temp_file, 'w', encoding='utf-8') as f:
+            for k, v in state.items():
+                f.write(f"{k}={v}\n")
+        for attempt in range(5):
+            try:
+                os.replace(temp_file, state_file)
+                return True
+            except PermissionError:
+                time.sleep(0.05)
+    except OSError:
+        pass
+    try:
+        os.remove(temp_file)
+    except OSError:
+        pass
+    return False
+
 class TopRightResizeGrip(QWidget):
     """נקודת אחיזה צפה בפינה הימנית העליונה"""
     def __init__(self, main_window, target_widget):
@@ -169,7 +195,7 @@ class ScreenWidget(QWidget):
     def on_combo_changed(self):
         url = self.combo_box.currentData()
         self.load_url(url)
-        self.main_window.sync_to_state_file()
+        self.main_window.sync_to_state_file(self.screen_index)
 
     def update_combo_silently(self, raw_url):
         self.combo_box.blockSignals(True)
@@ -266,8 +292,9 @@ class MainWindow(QWidget):
         self.is_blackout = False
         self.is_single_screen = False
         self.current_fs_index = -1
-        self.processed_snap_ts = "0"
-        self.processed_osd_ts = "0"
+        initial_state = self.load_network_state()
+        self.processed_snap_ts = initial_state.get("snap_ts", "0")
+        self.processed_osd_ts = initial_state.get("osd_ts", "0")
 
         self.main_layout = QVBoxLayout(self)
         self.main_layout.setContentsMargins(0, 0, 0, 0)
@@ -417,11 +444,7 @@ class MainWindow(QWidget):
         return state
 
     def save_network_state(self, state_dict):
-        try:
-            with open(self.state_file, 'w', encoding='utf-8') as f:
-                for k, v in state_dict.items():
-                    f.write(f"{k}={v}\n")
-        except Exception: pass
+        write_state_file(self.state_file, state_dict)
 
     def trigger_all_stretches(self, pos=0, index=0):
         for screen in self.screens:
@@ -442,10 +465,11 @@ class MainWindow(QWidget):
             self.bottom_splitter.show()
             self.sync_from_state_file()
 
-    def sync_to_state_file(self):
+    def sync_to_state_file(self, changed_index=None):
         state = self.load_network_state()
         for i, screen in enumerate(self.screens):
-            state[str(i)] = screen.raw_url or ""
+            if i == changed_index or str(i) not in state:
+                state[str(i)] = screen.raw_url or ""
         state['fullscreen'] = str(self.current_fs_index)
         state['blackout'] = str(self.is_blackout)
         self.save_network_state(state)
@@ -453,6 +477,8 @@ class MainWindow(QWidget):
 
     def sync_from_state_file(self):
         state = self.load_network_state()
+        if not state:
+            return False
         
         self.is_blackout = (state.get('blackout', 'False') == 'True')
         
@@ -464,7 +490,7 @@ class MainWindow(QWidget):
             self.screens[i].update_combo_silently(raw_url)
             self.screens[i].load_url(raw_url)
                 
-        new_fs = int(state.get('fullscreen', '-1'))
+        new_fs = parse_index(state.get('fullscreen', '-1'))
         if new_fs != self.current_fs_index:
             self.current_fs_index = new_fs
             if new_fs >= 0 and new_fs < 4:
@@ -475,7 +501,7 @@ class MainWindow(QWidget):
         snap_ts = state.get('snap_ts', '0')
         if snap_ts != self.processed_snap_ts:
             self.processed_snap_ts = snap_ts
-            snap_target = int(state.get('snap_target', '-1'))
+            snap_target = parse_index(state.get('snap_target', '-1'))
             if snap_target >= 0 and snap_target < 4:
                 self.screens[snap_target].take_snapshot()
                 
@@ -485,6 +511,7 @@ class MainWindow(QWidget):
             osd_msg = state.get('osd_msg', '')
             if osd_msg:
                 self.show_osd_message(osd_msg)
+        return True
 
     def show_osd_message(self, message):
         self.osd_label.setText(message)
@@ -499,7 +526,7 @@ class MainWindow(QWidget):
 
     def check_files_for_updates(self):
         curr_targets = self.get_mtime(self.targets_file)
-        if curr_targets != self.last_targets_mtime:
+        if curr_targets and curr_targets != self.last_targets_mtime:
             self.last_targets_mtime = curr_targets
             self.shared_targets = self.load_network_targets()
             for screen in self.screens:
@@ -534,9 +561,9 @@ class MainWindow(QWidget):
             self.current_config = new_config
                 
         curr_state = self.get_mtime(self.state_file)
-        if curr_state != self.last_state_mtime:
-            self.last_state_mtime = curr_state
-            self.sync_from_state_file()
+        if curr_state and curr_state != self.last_state_mtime:
+            if self.sync_from_state_file():
+                self.last_state_mtime = curr_state
 
     def closeEvent(self, event):
         main_s = self.main_splitter.saveState().toHex().data().decode('utf-8')
@@ -607,8 +634,10 @@ class MainWindow(QWidget):
             self.hide()
 
     def remove_topmost(self):
+        was_hidden = self.isHidden()
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowStaysOnTopHint)
-        self.showFullScreen()
+        if not was_hidden:
+            self.showFullScreen()
 
     def apply_stylesheet(self):
         style = """

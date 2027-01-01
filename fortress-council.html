@@ -165,18 +165,18 @@ dialog .plate{font-size:22px;padding:13px 28px}
 <dialog id="end" aria-labelledby="endTitle"><h1 id="endTitle"></h1><p id="endText"></p><button id="again" class="plate">Play again</button></dialog>
 <script>
 const KINDS = {
-  snail: { name: 'Snail Knight', hp: 10, atk: 2, def: 0, speed: 2, range: 1, trait: 'Snail Mount', text: 'Tramples at full attack and cannot be struck back while trampling.' },
+  snail: { name: 'Snail Knight', hp: 10, atk: 2, def: 2, speed: 2, range: 1, trait: 'Snail Mount', text: 'Tramples at full attack and cannot be struck back while trampling.' },
   rabbit: { name: 'Battle Rabbit', hp: 10, atk: 4, def: 3, speed: 4, range: 1, trait: 'Flanker', text: '+2 damage when striking from the side or behind.' },
-  monk: { name: 'Monk Bird', hp: 5, atk: 2, def: 0, speed: 4, range: 1, fly: true, trait: 'Flight', text: 'Flies over walls, trees, water, units and rough ground.' },
-  fish: { name: 'Walking Fish', hp: 4, atk: 2, def: 0, speed: 3, range: 4, trait: 'Crossbow', text: 'Shoots up to 4 tiles. 75% to hit, 100% when next to water.' },
-  trumpet: { name: 'Trumpet Beast', hp: 20, atk: 4, def: 0, speed: 3, range: 1, power: 'blast', trait: 'Unholy Sound', text: 'BLAST pushes all adjacent units 1 tile and deals 1 damage to foes.' },
-  blemmye: { name: 'Blemmye', hp: 14, atk: 2, def: 0, speed: 3, range: 1, trait: 'Headless', text: 'No head to fool: cannot be tricked.' },
-  pig: { name: 'Bagpipe Pig', hp: 6, atk: 2, def: 0, speed: 3, range: 1, trait: 'War Tune', text: 'Adjacent friends get +1 attack.' },
-  cat: { name: 'Cat Jester', hp: 6, atk: 2, def: 0, speed: 3, range: 1, trait: 'Grand Jest', text: 'Tricks from 4 tiles, both confusing and weakening.' },
-  lion: { name: 'Lion-Snail', hp: 30, atk: 5, def: 0, speed: 1, range: 1, power: 'roar', trait: 'Gastropod Fury', text: 'ROAR weakens all adjacent foes.' },
-  cauldron: { name: 'Cauldron Beast', hp: 6, atk: 2, def: 0, speed: 3, range: 1, power: 'heal', trait: 'Hearty Broth', text: 'HEAL restores 3 health to an adjacent friend.' },
-  veggie: { name: 'Vegetable Knight', hp: 6, atk: 2, def: 0, speed: 5, range: 1, sure: true, trait: 'Goat Rider', text: 'Rough ground does not slow it.' },
-  goose: { name: 'Two-Headed Goose', hp: 6, atk: 2, def: 0, speed: 3, range: 1, trait: 'Two Swords', text: 'Strikes twice with every attack.' }
+  monk: { name: 'Monk Bird', hp: 5, atk: 2, def: 1, speed: 4, range: 1, fly: true, trait: 'Flight', text: 'Flies over walls, trees, water, units and rough ground.' },
+  fish: { name: 'Walking Fish', hp: 4, atk: 2, def: 1, speed: 3, range: 4, trait: 'Crossbow', text: 'Shoots up to 4 tiles. 75% to hit, 100% when next to water.' },
+  trumpet: { name: 'Trumpet Beast', hp: 20, atk: 4, def: 1, speed: 3, range: 1, power: 'blast', trait: 'Unholy Sound', text: 'BLAST pushes all adjacent units 1 tile and deals 1 damage to foes.' },
+  blemmye: { name: 'Blemmye', hp: 14, atk: 2, def: 2, speed: 3, range: 1, trait: 'Headless', text: 'No head to fool: cannot be tricked.' },
+  pig: { name: 'Bagpipe Pig', hp: 6, atk: 2, def: 1, speed: 3, range: 1, trait: 'War Tune', text: 'Adjacent friends get +1 attack.' },
+  cat: { name: 'Cat Jester', hp: 6, atk: 2, def: 1, speed: 3, range: 1, trait: 'Grand Jest', text: 'Tricks from 4 tiles, both confusing and weakening.' },
+  lion: { name: 'Lion-Snail', hp: 30, atk: 5, def: 1, speed: 1, range: 1, power: 'roar', trait: 'Gastropod Fury', text: 'ROAR weakens all adjacent foes.' },
+  cauldron: { name: 'Cauldron Beast', hp: 6, atk: 2, def: 2, speed: 3, range: 1, power: 'heal', trait: 'Hearty Broth', text: 'HEAL restores 3 health to an adjacent friend.' },
+  veggie: { name: 'Vegetable Knight', hp: 6, atk: 2, def: 2, speed: 5, range: 1, sure: true, trait: 'Goat Rider', text: 'Rough ground does not slow it.' },
+  goose: { name: 'Two-Headed Goose', hp: 6, atk: 2, def: 1, speed: 3, range: 1, trait: 'Two Swords', text: 'Strikes twice with every attack.' }
 };
 const Game = (() => {
   const N = 8;

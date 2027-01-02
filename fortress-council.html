@@ -33,6 +33,12 @@ html,body{height:100%;overflow:hidden;background:#2a1c12;color:var(--ink);font:5
 .mark.own{fill:#2f5d9430;stroke:var(--blue);stroke-dasharray:9 6}
 .mark.aid{fill:#6f9a4a70;stroke:#466b27}
 #over{fill:#fff7}
+.goal{fill:#d9a92c40;stroke:var(--team);stroke-width:2.5;stroke-opacity:.55;stroke-linejoin:round}
+.crown{display:none;position:absolute;left:var(--hx);width:48px;height:31px;transform:translate(-50%,-80%);overflow:visible}
+.flip .crown{left:calc(100% - var(--hx))}
+.crowned .crown{display:block}
+.crown path{fill:#eeb92f;stroke:var(--ink);stroke-width:3.5;stroke-linejoin:round}
+.crown circle{fill:var(--team);stroke:var(--ink);stroke-width:1.5}
 .prop{position:absolute;transform:translate(-50%,-100%)}
 
 .prop{transition:opacity .2s}.veil{opacity:.5}
@@ -75,6 +81,7 @@ html,body{height:100%;overflow:hidden;background:#2a1c12;color:var(--ink);font:5
 .pic{display:block;max-width:138px;height:100px;object-fit:contain;margin:6px auto}
 #right .pic{height:72px;margin:4px auto}#right h2{margin:6px 0}
 .panel p{margin-top:6px}.small{font-size:20px;line-height:1.15}.bad{color:#96241b;font-weight:700;font-size:21px;line-height:1.1}
+.honor{color:#7a5208}
 .stats{display:flex;justify-content:center;gap:9px}
 .stat{display:inline-flex;align-items:center;gap:3px;font-weight:700}
 .stat img{width:19px}
@@ -157,7 +164,7 @@ dialog .plate{font-size:22px;padding:13px 28px}
 <h1 id="rulesTitle">Rules</h1>
 <p class="sub">Defeat every Red unit, or hold the golden Castle Keep for 3 counts in a row.</p>
 <div class="rules">
-<div><h2>Your turn</h2><p>Choose any blue unit, even the one you used last turn. Move it once, then take one action. The action ends your turn, and Red then plays one unit.</p><p>Rough ground costs 2 steps. Walls, trees and water block movement.</p><h2>Castle Keep</h2><p>A round is 5 turns for each side. As it ends, it counts for you if only your side stands on the golden tiles. If the enemy is there too, or you are not, your count returns to zero.</p><h2>Adjacent</h2><p>Attacks reach the 4 tiles beside a unit. Blast, Roar, Heal and the War Tune also reach diagonals.</p></div>
+<div><h2>Your turn</h2><p>Choose any blue unit, even the one you used last turn. Move it once, then take one action. The action ends your turn, and Red then plays one unit.</p><p>Rough ground costs 2 steps. Walls, trees and water block movement.</p><h2>Castle Keep</h2><p>A round is 5 turns for each side. As it ends, it counts for you if only your side stands on the golden tiles. If the enemy is there too, or you are not, your count returns to zero.</p><h2>Crowning</h2><p>A unit that reaches the far row, marked with crowns in its color, is crowned for the rest of the battle: +1 attack, +1 defense and +1 speed. It must get there by its own move or trample, not by being pushed.</p><h2>Adjacent</h2><p>Attacks reach the 4 tiles beside a unit. Blast, Roar, Heal and the War Tune also reach diagonals.</p></div>
 <div><h2>Actions</h2><p><b>Attack:</b> damage is attack minus defense, at least 1. An adjacent survivor strikes back for 1.</p><p><b>Defend:</b> +2 defense until your next turn.</p><p><b>Trample:</b> charge up to 2 tiles in a straight line through a foe, hitting for 1 less than your attack and knocking it back. A blocked knock-back deals 1 more.</p><p><b>Trick:</b> within 2 tiles. The target is either Confused (cannot move) or Weakened (−1 attack, −2 defense) for its side's next 2 turns.</p><p><b>Special:</b> Trumpet Beast, Lion-Snail and Cauldron Beast have an extra action of their own.</p></div>
 </div>
 <div class="center"><button id="codexButton" class="plate">Close</button></div>
@@ -209,7 +216,7 @@ const Game = (() => {
     seed, side: 0, turn: 0, last: [0, 5], count: 0, round: 1, hold: [0, 0], winner: null, why: '', moved: false,
     units: teams.flatMap((team, side) => team.map((kind, n) => {
       const [c, r] = START[n];
-      return { id: side * 5 + n, kind, side, hp: KINDS[kind].hp, c: side ? N - 1 - c : c, r: side ? N - 1 - r : r, face: side ? 1 : 3, defend: false, confused: 0, weak: 0 };
+      return { id: side * 5 + n, kind, side, hp: KINDS[kind].hp, c: side ? N - 1 - c : c, r: side ? N - 1 - r : r, face: side ? 1 : 3, defend: false, crown: false, confused: 0, weak: 0 };
     }))
   });
   const rival = (s, team) => {
@@ -219,8 +226,15 @@ const Game = (() => {
     return out.sort((a, b) => KINDS[b].speed - KINDS[a].speed);
   };
   const clone = s => ({ ...s, hold: [...s.hold], last: [...s.last], units: s.units.map(u => ({ ...u })) });
-  const attackOf = (s, u) => Math.max(1, KINDS[u.kind].atk - (u.weak ? 1 : 0) + (s.units.some(p => p.hp > 0 && p.kind === 'pig' && p.side === u.side && beside(p, u)) ? 1 : 0));
-  const defenseOf = u => Math.max(0, KINDS[u.kind].def + (u.defend ? 2 : 0) - (u.weak ? 2 : 0));
+  const speedOf = u => KINDS[u.kind].speed + (u.crown ? 1 : 0);
+  const crownRow = side => side ? N - 1 : 0;
+  const coronation = (u, ev) => {
+    if (u.crown || u.hp <= 0 || u.r !== crownRow(u.side)) return;
+    u.crown = true;
+    ev.push({ k: 'crown', id: u.id });
+  };
+  const attackOf = (s, u) => Math.max(1, KINDS[u.kind].atk + (u.crown ? 1 : 0) - (u.weak ? 1 : 0) + (s.units.some(p => p.hp > 0 && p.kind === 'pig' && p.side === u.side && beside(p, u)) ? 1 : 0));
+  const defenseOf = u => Math.max(0, KINDS[u.kind].def + (u.crown ? 1 : 0) + (u.defend ? 2 : 0) - (u.weak ? 2 : 0));
   const nearWater = u => {
     for (let y = -1; y <= 1; y++) for (let x = -1; x <= 1; x++)
       if (inside(u.c + x, u.r + y) && terrain(u.c + x, u.r + y) === 'W') return true;
@@ -255,7 +269,7 @@ const Game = (() => {
         if (!k.fly && (solid(c, r) || (other && other.side !== u.side))) continue;
         const cost = n.cost + (!k.fly && !k.sure && terrain(c, r) === 'g' ? 2 : 1);
         const old = best.get(r * N + c);
-        if (cost > k.speed || (old && old.cost <= cost)) continue;
+        if (cost > speedOf(u) || (old && old.cost <= cost)) continue;
         const next = { c, r, cost, path: [...n.path, [c, r]] };
         best.set(r * N + c, next);
         queue.push(next);
@@ -328,7 +342,9 @@ const Game = (() => {
     u.c = prev[0]; u.r = prev[1];
     faceTo(u, c, r);
     u.c = c; u.r = r; s.moved = true;
-    return [{ k: 'move', id: u.id, path: t.path, face: u.face }];
+    const ev = [{ k: 'move', id: u.id, path: t.path, face: u.face }];
+    coronation(u, ev);
+    return ev;
   };
   const endTurn = s => {
     const ev = [];
@@ -401,6 +417,7 @@ const Game = (() => {
         ev.push({ k: 'push', id: u.id, c, r, run: true });
       }
       if (u.kind !== 'snail') for (const o of hit) counter(s, o, u, ev);
+      coronation(u, ev);
     } else if (action === 'blast') {
       ev.push({ k: 'blast', id: u.id });
       const near = s.units.filter(o => o.hp > 0 && beside(o, u));
@@ -432,6 +449,8 @@ const Game = (() => {
       const k = KINDS[u.kind];
       const sign = u.side === me ? 1 : -1;
       v += sign * (4 + u.hp * (0.7 + 2 / k.hp) + k.atk);
+      if (u.crown) v += sign * 4;
+      else v -= sign * Math.abs(u.r - crownRow(u.side)) * 0.12;
       if (u.weak) v -= sign * 1.3;
       if (u.confused) v -= sign;
       if (inKeep(u)) keepCount[u.side]++;
@@ -482,7 +501,7 @@ const Game = (() => {
     }
     return best;
   };
-  return { N, DIRS, KEEP, TURNS, create, rival, cur, ready, select, at, reach, targets, tramplePath, forecast, attackOf, defenseOf, move, act, endTurn, think, terrain, inKeep, dist };
+  return { N, DIRS, KEEP, TURNS, create, rival, cur, ready, select, at, reach, targets, tramplePath, forecast, attackOf, defenseOf, speedOf, crownRow, move, act, endTurn, think, terrain, inKeep, dist };
 })();
 
 </script>
@@ -541,6 +560,7 @@ const EFFECTS = {
   blast: () => { [147, 220, 294].forEach(f => tone(f, f * 1.03, 0.85, 0.17, { type: 'sawtooth', attack: 0.07 })); tone(73, 62, 0.85, 0.5, { attack: 0.05 }); },
   roar: () => { tone(210, 70, 0.9, 0.45, { type: 'sawtooth', attack: 0.12 }); tone(140, 55, 0.9, 0.5, { type: 'triangle', attack: 0.1 }); hiss(900, 200, 0.9, 0.7, { attack: 0.15 }); },
   heal: () => { [392, 494, 587, 784].forEach((f, i) => tone(f, f, 0.45, 0.22, { delay: i * 0.1, attack: 0.02 })); for (let i = 0; i < 4; i++) tone(220 + i * 40, 420 + i * 40, 0.09, 0.2, { delay: 0.05 + i * 0.11 }); },
+  crown: () => [[523, 0], [659, 0.12], [784, 0.24], [1047, 0.36]].forEach(([f, d], i) => { tone(f, f, i === 3 ? 0.9 : 0.2, 0.2, { type: 'sawtooth', delay: d, attack: 0.02 }); tone(f * 2, f * 2, i === 3 ? 0.9 : 0.2, 0.1, { delay: d, attack: 0.02 }); }),
   bell: () => [392, 784, 1078, 1568].forEach((f, i) => tone(f, f, 1.5 - i * 0.25, 0.3 / (i + 1))),
   victory: () => [[392, 0], [523, 0.16], [659, 0.32], [784, 0.48], [659, 0.72], [784, 0.88]].forEach(([f, d], i) => { tone(f, f, i === 5 ? 1.1 : 0.24, 0.22, { type: 'sawtooth', delay: d, attack: 0.02 }); tone(f / 2, f / 2, i === 5 ? 1.1 : 0.24, 0.3, { type: 'triangle', delay: d, attack: 0.02 }); }),
   defeat: () => [[392, 0], [349, 0.35], [311, 0.7], [196, 1.05]].forEach(([f, d], i) => tone(f, f * 0.98, i === 3 ? 1.3 : 0.4, 0.4, { type: 'triangle', delay: d, attack: 0.03 }))
@@ -564,6 +584,8 @@ const $ = id => document.getElementById(id);
 const TW = 172, TH = 92, OX = 1000, OY = 538;
 const TEAM = ['Blue', 'Red'];
 const SCALE = { rabbit: 0.86, monk: 0.84, fish: 0.78, trumpet: 0.86, snail: 0.84, blemmye: 0.86, pig: 0.84, cat: 0.8, lion: 0.88, cauldron: 0.78, veggie: 0.86, goose: 0.86 };
+const HEAD = { snail: [33, 4], rabbit: [32, 12], monk: [59, 7], fish: [62, 0], trumpet: [64, 19], blemmye: [40, 0], pig: [57, 4], cat: [45, 8], lion: [75, 0], cauldron: [45, 20], veggie: [42, 4], goose: [50, 2] };
+const CROWN = 'M-20 12L-24 -10L-11 0L0 -16L11 0L24 -10L20 12Z';
 const pos = (c, r) => [OX + (c - r) * TW / 2, OY + (c + r - 7) * TH / 2];
 const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const wait = ms => new Promise(f => setTimeout(f, calm ? ms * 0.4 : ms));
@@ -590,6 +612,7 @@ const buildBoard = () => {
     const [x, y] = pos(c, r);
     html += `<polygon class="tile ${t === 'W' ? 'water' : t === 'g' ? 'rough' : ''} ${keep ? 'keep' : ''}" points="${poly(c, r)}"/>`;
     if (keep) html += `<polygon class="keepline" points="${poly(c, r, 6)}"/><text class="script" transform="matrix(.88 .47 -.88 .47 ${x} ${y})"><tspan x="0" y="-16">Arx regia</tspan><tspan x="0" y="6">concilii</tspan><tspan x="0" y="28">fortis</tspan></text>`;
+    if (r === 0 || r === 7) html += `<path class="goal side${r ? 1 : 0}" transform="translate(${x} ${y})" d="${CROWN}"/>`;
     if (t === 'W') for (const [dx, dy] of [[-28, -4], [14, -16], [8, 14]]) html += `<path class="wave" d="M${x + dx - 16} ${y + dy}q8 -8 16 0t16 0"/>`;
   }
   const [kx, ky] = pos(3.5, 3.5);
@@ -612,7 +635,7 @@ const buildUnits = () => {
   for (const u of state.units) {
     const d = document.createElement('div');
     d.className = `unit side${u.side}`;
-    d.innerHTML = `<svg class="base" viewBox="-86 -46 172 92"><polygon points="0,-36 67,0 0,36 -67,0"/><path class="wedge" d="M0 0"/></svg><div class="body"><img alt="${TEAM[u.side]} ${KINDS[u.kind].name}" src="${A[u.kind]}" style="width:${SIZE[u.kind][0] * SCALE[u.kind]}px"></div>`;
+    d.innerHTML = `<svg class="base" viewBox="-86 -46 172 92"><polygon points="0,-36 67,0 0,36 -67,0"/><path class="wedge" d="M0 0"/></svg><div class="body"><img alt="${TEAM[u.side]} ${KINDS[u.kind].name}" src="${A[u.kind]}" style="width:${SIZE[u.kind][0] * SCALE[u.kind]}px"><svg class="crown" viewBox="-28 -20 56 36" style="--hx:${HEAD[u.kind][0]}%;top:${HEAD[u.kind][1]}%"><path d="${CROWN}"/><circle cy="5" r="4"/></svg></div>`;
     d.label = document.createElement('div');
     d.label.className = `label side${u.side}`;
     d.label.innerHTML = `<div class="tag"><img src="${A.heart}" alt="Health"><b></b></div><div class="marks"></div>`;
@@ -638,6 +661,7 @@ const paint = (u, hp = u.hp) => {
   d.label.querySelector('b').textContent = hp;
   d.classList.toggle('dead', hp <= 0);
   d.label.classList.toggle('dead', hp <= 0);
+  d.classList.toggle('crowned', u.crown);
   d.label.querySelector('.marks').innerHTML = [u.defend && 'Defending', u.confused && 'Confused', u.weak && 'Weakened'].filter(Boolean).map(t => `<i>${t}</i>`).join('');
 };
 const float = (id, text, cls = '') => {
@@ -731,6 +755,12 @@ const play = async (events, token) => {
       $('fx').append(s);
       await wait(450);
       setTimeout(() => s.remove(), 500);
+    } else if (e.k === 'crown') {
+      paint(u);
+      say(`${label(u)} is crowned!`);
+      sfx('crown');
+      float(e.id, 'Crowned!', 'good');
+      await wait(900);
     } else if (e.k === 'roar') {
       say(`${label(u)} roars with gastropod fury.`);
       sfx('roar');
@@ -771,8 +801,8 @@ const card = u => {
 };
 const drawPanels = () => {
   const u = Game.cur(state), k = KINDS[u.kind];
-  const states = [u.confused && 'Confused: cannot move', u.weak && 'Weakened'].filter(Boolean);
-  $('left').innerHTML = `<h2>${u.side ? 'Enemy turn' : 'Your turn'}</h2>${card(u)}<p>Speed ${k.speed}</p><h2>${k.trait}</h2><p class="small">${k.text}</p>${states.map(t => `<p class="bad">${t}</p>`).join('')}`;
+  const states = [u.crown && 'Crowned', u.confused && 'Confused: cannot move', u.weak && 'Weakened'].filter(Boolean);
+  $('left').innerHTML = `<h2>${u.side ? 'Enemy turn' : 'Your turn'}</h2>${card(u)}<p>Speed ${Game.speedOf(u)}</p><h2>${k.trait}</h2><p class="small">${k.text}</p>${states.map(t => `<p class="bad ${t === 'Crowned' ? 'honor' : ''}">${t}</p>`).join('')}`;
   let t = '<p class="small">Point at a unit to inspect it.</p>';
   if (hover && hover.hp > 0) {
     t = card(hover);
@@ -780,6 +810,7 @@ const drawPanels = () => {
       const f = Game.forecast(state, u, hover);
       t += `<p class="bad">Attack: ${f.hits > 1 ? f.hits + ' × ' : ''}${f.dmg} damage${f.chance < 100 ? `, ${f.chance}% to hit` : ''}${f.flank ? ' (flank)' : ''}</p>`;
     } else t += `<p class="small">${KINDS[hover.kind].text}</p>`;
+    if (hover.crown) t += '<p class="bad honor">Crowned</p>';
   }
   $('inspect').innerHTML = t;
 };
